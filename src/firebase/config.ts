@@ -26,8 +26,8 @@ export const analytics = typeof window !== 'undefined'
   ? isSupported().then(yes => yes ? getAnalytics(app) : null) 
   : Promise.resolve(null);
 
-// Determine connection mode: Default to true (Local Simulator) to ensure out-of-the-box functionality,
-// can be set to 'false' via localStorage to connect to Live Firebase.
-export const useLocalMode = localStorage.getItem('scu_force_local_mode') !== 'false';
+// Determine connection mode: Default to false (Live Firebase) to connect to Live Firebase,
+// can be set to 'true' via localStorage to run in Local Simulator.
+export const useLocalMode = localStorage.getItem('scu_force_local_mode') === 'true';
 
 export default app;

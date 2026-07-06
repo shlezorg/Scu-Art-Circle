@@ -8,7 +8,7 @@ service cloud.firestore {
     }
     
     function getUserData() {
-      return get(/databases/$(database)/documents/admins/$(request.auth.uid)).data;
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
     }
     
     function hasRole(role) {
@@ -35,8 +35,8 @@ service cloud.firestore {
       return hasRole('Super Admin') || hasRole('Admin') || hasRole('Gallery Manager');
     }
 
-    // 1. Admins collection permissions
-    match /admins/{adminId} {
+    // 1. Admins collection permissions (code references 'users' collection)
+    match /users/{adminId} {
       allow read: if isAuthenticated();
       allow write: if isSuperAdmin();
     }
@@ -94,8 +94,8 @@ service cloud.firestore {
       allow read, update, delete: if isAdmin();
     }
 
-    // 10. Contact messages inbox inquiries
-    match /contact_messages/{msgId} {
+    // 10. Contact messages inbox inquiries (code references 'contactMessages' collection)
+    match /contactMessages/{msgId} {
       allow create: if true;
       allow read, update, delete: if isAdmin();
     }
@@ -112,8 +112,8 @@ service cloud.firestore {
       allow read, update, delete: if isAdmin();
     }
 
-    // 13. System Activity audit logs
-    match /activity_logs/{logId} {
+    // 13. System Activity audit logs (code references 'activityLogs' collection)
+    match /activityLogs/{logId} {
       allow read: if isAdmin();
       allow write: if isAuthenticated();
     }
