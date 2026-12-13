@@ -41,6 +41,8 @@ npm run build
 npm --prefix functions test
 ```
 
+The GitHub workflow also starts the Firebase emulators and checks public content, administrator permissions, membership submission, RSVPs, media rules and account management.
+
 Use the existing Firebase project `art-circle-7e9ed`. Enable the Email/Password provider, use the existing Cloud Firestore database and Storage bucket, and ensure the project supports Cloud Functions deployments. The project may prompt to enable cross-service Firestore access when applying the Storage rules.
 
 1. Confirm the first administrator's email account exists in Firebase Authentication. In production, use Application Default Credentials with permissions to manage Authentication users and Firestore documents. Ensure emulator environment variables are unset before running production commands.
