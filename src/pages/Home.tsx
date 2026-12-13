@@ -509,7 +509,7 @@ export default function Home() {
                     </div>
                 )}
                 {showcaseStatus === 'preview' && (
-                    <p className="showcase-status">Local preview is showing the bundled gallery photos and Top Board profiles while Firebase is offline.</p>
+                    <p className="showcase-status">Local preview is showing the bundled gallery photos and Top Board profiles.</p>
                 )}
                 {showcaseStatus === 'loading' && <p className="showcase-status" role="status">Loading gallery…</p>}
                 {showcaseStatus === 'error' && <p className="showcase-status">The gallery is temporarily unavailable.</p>}

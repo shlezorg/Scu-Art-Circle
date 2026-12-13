@@ -1,5 +1,5 @@
 import { httpsCallable } from 'firebase/functions';
-import { functions } from '../firebase/config';
+import { functions, useEmulators } from '../firebase/config';
 
 export interface ShowcasePhoto {
   id: string;
@@ -28,20 +28,20 @@ interface HomepageShowcase {
 }
 
 export async function getShowcase(): Promise<HomepageShowcase> {
-  const request = httpsCallable<void, HomepageShowcase>(
-    functions, 'homepageShowcase', import.meta.env.DEV ? { timeout: 4000 } : undefined
-  );
-
   if (import.meta.env.DEV) {
-    try {
-      return (await request()).data;
-    } catch {
-      const { getBundledShowcase } = await import('./showcasePreview.js');
-      return { ...getBundledShowcase(), preview: true };
+    if (useEmulators) {
+      try {
+        const request = httpsCallable<void, HomepageShowcase>(functions, 'homepageShowcase', { timeout: 4000 });
+        return (await request()).data;
+      } catch {
+        // The emulator may be stopped while the frontend is running.
+      }
     }
+    const { getBundledShowcase } = await import('./showcasePreview.js');
+    return { ...getBundledShowcase(), preview: true };
   }
 
-  return (await request()).data;
+  return (await httpsCallable<void, HomepageShowcase>(functions, 'homepageShowcase')()).data;
 }
 
 export async function manageAdmin(data: Record<string, unknown>) {

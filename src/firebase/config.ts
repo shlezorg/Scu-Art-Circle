@@ -15,7 +15,7 @@ const firebaseConfig = {
 };
 
 // Initialize Firebase
-const useEmulators = import.meta.env.DEV && import.meta.env.VITE_FIREBASE_EMULATORS === 'true';
+export const useEmulators = import.meta.env.DEV && import.meta.env.VITE_FIREBASE_EMULATORS === 'true';
 const app = getApps().length ? getApp() : initializeApp(useEmulators ? {
   apiKey: 'demo-art-circle',
   authDomain: 'demo-art-circle.firebaseapp.com',
