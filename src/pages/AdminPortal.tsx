@@ -16,7 +16,7 @@ import {
     updateMembershipStatus,
     removeContactMessage,
     createAnnouncement, editAnnouncement, removeAnnouncement,
-    registerAdmin, removeAdmin, featureGalleryPhoto,
+    registerAdmin, removeAdmin,
     addActivityLog, clearAllActivityLogs
 } from '../services/cms';
 import { 
@@ -112,7 +112,6 @@ function AdminDashboard({ activeUser }: { activeUser: AdminProfile }) {
     const [categories, , categoriesError] = useFirestoreCollection('categories');
     const [events, , eventsError] = useFirestoreCollection('events', hasPermission('events'));
     const [gallery, , galleryError] = useFirestoreCollection('gallery', hasPermission('gallery'));
-    const [showcase, , showcaseError] = useFirestoreDoc('showcase', 'singleton', hasPermission('gallery'));
     const [team, , teamError] = useFirestoreCollection('team', hasPermission('team'));
     const [announcements, , announcementsError] = useFirestoreCollection('announcements', hasPermission('announcements'));
     const [memberships, , membershipsError] = useFirestoreCollection('memberships', hasPermission('memberships'));
@@ -122,7 +121,7 @@ function AdminDashboard({ activeUser }: { activeUser: AdminProfile }) {
     const [usersList, , usersError] = useFirestoreCollection('users', hasPermission('users'));
     const [filesList, , filesError] = useFirestoreCollection('files', hasPermission('gallery'));
     const [rsvps, , rsvpError] = useFirestoreCollection('rsvpRegistrations', hasPermission('rsvps'));
-    const dataError = [settingsError, heroError, aboutError, categoriesError, eventsError, galleryError, showcaseError, teamError,
+    const dataError = [settingsError, heroError, aboutError, categoriesError, eventsError, galleryError, teamError,
         announcementsError, membershipsError, contactError, logsError, notificationsError, usersError, filesError, rsvpError].find(Boolean);
 
     const [activeTab, setActiveTab] = useState('dashboard');
@@ -179,9 +178,6 @@ function AdminDashboard({ activeUser }: { activeUser: AdminProfile }) {
 
     const isVideoFile = (src: string) => /\.(mp4|webm|mov|m4v|ogg)(?:[?#]|$)/i.test(src || '') || (src || '').startsWith('data:video');
     const galleryPhotos = gallery.filter(item => item.type !== 'video' && item.src && !isVideoFile(item.src));
-    const galleryPhotoIds = new Set(galleryPhotos.map(item => item.id));
-    const selectedPhoto = galleryPhotos.find(item => item.id === showcase?.featuredGalleryId)
-        || [...galleryPhotos].sort((first, second) => Number(second.featured === true) - Number(first.featured === true) || first.id.localeCompare(second.id))[0];
 
     const triggerToast = (msg: string, type: 'success' | 'error' | 'warning' | 'info' = 'success') => {
         const id = Math.random().toString(36).substring(2, 9);
@@ -701,15 +697,9 @@ function AdminDashboard({ activeUser }: { activeUser: AdminProfile }) {
         await createGalleryItem({
             title: file.name.replace(/\.[^.]+$/, '').replace(/[-_]/g, ' '),
             category: categories[0]?.id || 'music',
-            src: file.url, type: 'image', desc: '', size: '', featured: false
+            src: file.url, type: 'image', desc: '', size: ''
         });
         triggerToast('Photo added to the gallery.');
-    };
-
-    const setHomepagePhoto = async (item: any) => {
-        await featureGalleryPhoto(item.id);
-        triggerToast('Homepage photo updated.');
-        writeLog(activeUser.name, activeUser.role, 'selected homepage gallery photo ' + item.title);
     };
 
     const handleFileDelete = (id: string, name: string) => {
@@ -838,7 +828,7 @@ function AdminDashboard({ activeUser }: { activeUser: AdminProfile }) {
                                 {[
                                     ['events', 'Published events', events.filter(event => event.status === 'published').length, Calendar],
                                     ['gallery', 'Gallery photos', galleryPhotos.length, ImageIcon],
-                                    ['team', 'Active team members', team.filter(member => member.active).length, Users],
+                                    ['team', 'Active team members', team.filter(member => member.active !== false).length, Users],
                                     ['memberships', 'Pending applications', pendingMembershipCount, IdCard],
                                     ['rsvps', 'Event registrations', rsvps.length, Calendar],
                                     ['contact', 'Unread messages', unreadMessagesCount, Mail],
@@ -1212,7 +1202,7 @@ function AdminDashboard({ activeUser }: { activeUser: AdminProfile }) {
                             <div className="content-header">
                                 <div>
                                     <h1>Gallery Curator & Media Library</h1>
-                                    <p className="subtitle">Upload a photo, add it to the gallery, then choose which photo appears on the homepage.</p>
+                                    <p className="subtitle">Upload photos and add them to the gallery to publish them on the website.</p>
                                 </div>
                                 <div className="header-actions">
                                     <button className="btn-primary" disabled={pending} onClick={() => document.getElementById('media-upload-react')?.click()}><Upload className="w-4 h-4 mr-1" /> Upload media</button>
@@ -1238,7 +1228,6 @@ function AdminDashboard({ activeUser }: { activeUser: AdminProfile }) {
                                         <button className={`filter-tab-btn ${galleryFilter === 'all' ? 'active' : ''}`} onClick={() => setGalleryFilter('all')}>All Curated</button>
                                         <button className={`filter-tab-btn ${galleryFilter === 'music' ? 'active' : ''}`} onClick={() => setGalleryFilter('music')}>Music</button>
                                         <button className={`filter-tab-btn ${galleryFilter === 'dance' ? 'active' : ''}`} onClick={() => setGalleryFilter('dance')}>Dance</button>
-                                        <button className={`filter-tab-btn ${galleryFilter === 'featured' ? 'active' : ''}`} onClick={() => setGalleryFilter('featured')}>Homepage photo</button>
                                     </div>
                                 </div>
                             </div>
@@ -1274,14 +1263,12 @@ function AdminDashboard({ activeUser }: { activeUser: AdminProfile }) {
                             {/* Curated gallery nodes */}
                             <div className="glass-panel p-6">
                                 <h3>Gallery photos</h3>
-                                {selectedPhoto && <p className="subtitle">Homepage photo <strong>{selectedPhoto.title}</strong></p>}
                                 {!galleryPhotos.length && <p className="subtitle">Add a photo from the media library to get started.</p>}
                                 <div className="gallery-curator-grid mt-4">
                                     {gallery.filter(item => {
                                         const matchText = item.title.toLowerCase().includes(fileSearch.toLowerCase()) || (item.desc && item.desc.toLowerCase().includes(fileSearch.toLowerCase()));
                                         let matchFilter = true;
-                                        if (galleryFilter === 'featured') matchFilter = item.id === selectedPhoto?.id;
-                                        else if (galleryFilter !== 'all') matchFilter = item.category === galleryFilter;
+                                        if (galleryFilter !== 'all') matchFilter = item.category === galleryFilter;
                                         return matchText && matchFilter;
                                     }).map(item => (
                                         <div key={item.id} className="gallery-card-admin relative group rounded-lg overflow-hidden border border-white/5 aspect-square">
@@ -1290,13 +1277,10 @@ function AdminDashboard({ activeUser }: { activeUser: AdminProfile }) {
                                             ) : (
                                                 <img src={item.src} alt={item.title} className="w-full h-full object-cover" />
                                             )}
-                                            {item.id === selectedPhoto?.id && <div className="gallery-star-indicator" aria-label="Homepage photo"><i className="fas fa-star text-gold text-xs" /></div>}
                                             <div className="gallery-card-admin-overlay flex flex-col justify-end p-3 absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-transparent opacity-100">
                                                 <div className="gallery-card-cat text-gold text-[10px] font-bold uppercase">{item.category}</div>
                                                 <div className="gallery-card-title text-sm font-semibold">{item.title}</div>
                                                 <div className="gallery-card-actions flex flex-wrap justify-between items-center mt-2">
-                                                    {galleryPhotoIds.has(item.id) && item.id !== selectedPhoto?.id &&
-                                                        <button className="btn-secondary" disabled={pending} onClick={() => void runAction(() => setHomepagePhoto(item))}>Show on homepage</button>}
                                                     <button className="action-btn-sm" onClick={() => setModalGallery({ open: true, item })}><Edit className="w-3 h-3" /></button>
                                                     <button className="action-btn-sm action-btn-danger" onClick={() => handleDeleteGalleryItem(item.id)}><Trash2 className="w-3 h-3" /></button>
                                                 </div>
@@ -1314,7 +1298,7 @@ function AdminDashboard({ activeUser }: { activeUser: AdminProfile }) {
                             <div className="content-header">
                                 <div>
                                     <h1>Team & Committee Directory</h1>
-                                    <p className="subtitle">Set team positions and visibility. The homepage displays one active President and one active Vice President, prioritised by display order.</p>
+                                    <p className="subtitle">Set team positions and visibility. The homepage lists all active board members in display order.</p>
                                 </div>
                                 <div className="header-actions">
                                     <button className="btn-primary" onClick={() => setModalTeam({ open: true, member: null })}><Plus /> Add Member</button>
@@ -1348,7 +1332,7 @@ function AdminDashboard({ activeUser }: { activeUser: AdminProfile }) {
                                                     <td><strong>{m.name}</strong></td>
                                                     <td><span className="member-badge badge-approved text-[10px]">{m.role}</span></td>
                                                     <td><span className="text-xs text-muted font-medium">{m.email} <br />{m.phone || 'N/A'}</span></td>
-                                                    <td><span className={`member-badge ${m.active ? 'badge-approved' : 'badge-rejected'}`}>{m.active ? 'ACTIVE' : 'INACTIVE'}</span></td>
+                                                    <td><span className={`member-badge ${m.active !== false ? 'badge-approved' : 'badge-rejected'}`}>{m.active !== false ? 'ACTIVE' : 'INACTIVE'}</span></td>
                                                     <td className="actions-cell">
                                                         <button className="action-btn-sm" onClick={() => setModalTeam({ open: true, member: m })}><Edit className="w-3 h-3" /></button>
                                                         <button className="action-btn-sm action-btn-danger" onClick={() => handleDeleteTeamMember(m.id, m.name)}><Trash2 className="w-3 h-3" /></button>
@@ -1769,7 +1753,7 @@ function AdminDashboard({ activeUser }: { activeUser: AdminProfile }) {
                                     <div className="glass-panel p-6 flex flex-col justify-between h-96">
                                         <div>
                                             <h3>System Backup Operations</h3>
-                                            <p className="text-xs text-muted mt-2 leading-relaxed">Export or restore website content, including the homepage photo selection. Account records, applications, inbox messages and binary media are outside this export.</p>
+                                            <p className="text-xs text-muted mt-2 leading-relaxed">Export or restore website content, including gallery entries and board profiles. Account records, applications, inbox messages and binary media are outside this export.</p>
                                         </div>
                                         <div className="space-y-4">
                                             <button className="btn-secondary w-full" onClick={() => void runAction(handleBackupExport)}><Download className="w-4 h-4 mr-2 inline" /> Export JSON DB Backup</button>
@@ -2030,14 +2014,14 @@ function AdminDashboard({ activeUser }: { activeUser: AdminProfile }) {
                             </div>
                             <div className="form-group">
                                 <label>Assigned Position Role</label>
-                                <select id="team-field-role" defaultValue={modalTeam.member?.role || 'Committee Member'} required>
+                                <select id="team-field-role" defaultValue={modalTeam.member?.role === 'Event Coordinates' ? 'Event Coordinator' : modalTeam.member?.role || 'Committee Member'} required>
                                     <option value="President">President</option>
                                     <option value="Vice President">Vice President</option>
                                     <option value="Secretary">Secretary</option>
                                     <option value="Assistant Secretary">Assistant Secretary</option>
                                     <option value="Treasurer">Treasurer</option>
                                     <option value="Editor">Editor</option>
-                                    <option value="Event Coordinates">Event Coordinator</option>
+                                    <option value="Event Coordinator">Event Coordinator</option>
                                     <option value="Committee Member">Committee Member</option>
                                 </select>
                             </div>

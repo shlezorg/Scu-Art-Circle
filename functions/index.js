@@ -4,7 +4,7 @@ import { getAuth } from 'firebase-admin/auth';
 import { FieldValue, getFirestore } from 'firebase-admin/firestore';
 import { onDocumentCreated } from 'firebase-functions/v2/firestore';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
-import { galleryPhoto, selectBoard, selectPhoto } from './showcase.js';
+import { selectBoard, selectPhotos } from './showcase.js';
 
 initializeApp();
 const db = getFirestore();
@@ -16,20 +16,11 @@ function row(snapshot) {
 }
 
 export const homepageShowcase = onCall({ maxInstances: 5 }, async () => {
-  const [selection, team] = await Promise.all([
-    db.doc('showcase/singleton').get(),
-    db.collection('team').where('active', '==', true).get()
+  const [gallery, team] = await Promise.all([
+    db.collection('gallery').get(),
+    db.collection('team').get()
   ]);
-  const featuredId = selection.get('featuredGalleryId');
-  let photo = null;
-  if (typeof featuredId === 'string' && featuredId && !featuredId.includes('/')) {
-    photo = galleryPhoto(row(await db.collection('gallery').doc(featuredId).get()));
-  }
-  if (!photo) {
-    const gallery = await db.collection('gallery').get();
-    photo = selectPhoto(gallery.docs.map(row));
-  }
-  return { photo, board: selectBoard(team.docs.map(row)) };
+  return { photos: selectPhotos(gallery.docs.map(row)), board: selectBoard(team.docs.map(row)) };
 });
 
 function required(value, name, max, min = 1) {

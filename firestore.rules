@@ -67,14 +67,6 @@ service cloud.firestore {
       allow read: if galleryStaff();
       allow write: if galleryStaff();
     }
-    match /showcase/singleton {
-      allow get: if staff();
-      allow create, update: if galleryStaff() &&
-        request.resource.data.keys().hasOnly(['featuredGalleryId']) &&
-        bounded(request.resource.data.featuredGalleryId, 1, 500) &&
-        !request.resource.data.featuredGalleryId.matches('.*/.*') &&
-        existsAfter(/databases/$(database)/documents/gallery/$(request.resource.data.featuredGalleryId));
-    }
     match /files/{id} {
       allow read, write: if galleryStaff();
     }

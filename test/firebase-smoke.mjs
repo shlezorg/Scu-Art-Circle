@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { deleteApp, initializeApp } from 'firebase/app';
 import { connectAuthEmulator, getAuth, signInWithEmailAndPassword } from 'firebase/auth';
@@ -45,9 +46,10 @@ try {
     database.doc('users/' + superUser.uid).set({ name: 'Super Admin', role: 'Super Admin' }),
     database.doc('gallery/legacy').set({ title: 'Legacy Photo', src: '/ASSETS/Legacy.jpg', featured: true }),
     database.doc('gallery/selected').set({ title: 'Selected Photo', src: '/ASSETS/Selected.jpg' }),
-    database.doc('team/president').set({ name: 'President', role: 'President', active: true, email: 'private@example.test' }),
-    database.doc('team/vice').set({ name: 'Vice', role: 'Vice President', active: true }),
-    database.doc('team/secretary').set({ name: 'Secretary', role: 'Secretary', active: true }),
+    database.doc('team/president').set({ name: 'President', role: 'President', active: true, displayOrder: 1, email: 'private@example.test' }),
+    database.doc('team/vice').set({ name: 'Vice', role: 'Vice President', active: true, displayOrder: 2 }),
+    database.doc('team/secretary').set({ name: 'Secretary', role: 'Secretary', active: true, displayOrder: 3, image: '/ASSETS/secretary.jpg', bio: 'Coordinates meetings.' }),
+    database.doc('team/retired').set({ name: 'Retired', role: 'Treasurer', active: false }),
     database.doc('events/live').set({ title: 'Live Event', status: 'published', maxParticipants: 1 }),
     database.doc('events/draft').set({ title: 'Draft Event', status: 'draft' })
   ]);
@@ -64,12 +66,24 @@ try {
   await denied(call(editor, 'manageAdmin', { action: 'create' }));
 
   const initial = (await call(publicClient, 'homepageShowcase')).data;
-  assert.equal(initial.photo.id, 'legacy');
-  assert.deepEqual(initial.board.map(member => member.role), ['President', 'Vice President']);
+  assert.deepEqual(initial.photos.map(photo => photo.id), ['legacy', 'selected']);
+  assert.deepEqual(initial.board.map(member => member.role), ['President', 'Vice President', 'Secretary']);
   assert.equal(Object.hasOwn(initial.board[0], 'email'), false);
-  await setDoc(doc(editor.db, 'showcase', 'singleton'), { featuredGalleryId: 'selected' });
-  assert.equal((await call(publicClient, 'homepageShowcase')).data.photo.id, 'selected');
-  await denied(setDoc(doc(editor.db, 'showcase', 'singleton'), { featuredGalleryId: 'missing' }));
+  assert.equal(initial.board[2].bio, 'Coordinates meetings.');
+  assert.equal(initial.board[2].image, '/ASSETS/secretary.jpg');
+  await setDoc(doc(editor.db, 'gallery', 'added'), { title: 'New Photo', src: '/ASSETS/Added.jpg' });
+  assert.deepEqual((await call(publicClient, 'homepageShowcase')).data.photos.map(photo => photo.id), ['added', 'legacy', 'selected']);
+
+  await database.doc('team/existing-kavishka').set({ name: 'Kavishka Shenal', role: 'President', active: false });
+  await database.doc('gallery/existing-swara').set({ title: 'Updated existing title', src: 'ASSETS/images/Gallary/Swara Lead.JPG' });
+  const bootstrap = () => execFileSync(process.execPath, ['functions/bootstrap.mjs', 'seed-showcase', projectId], { encoding: 'utf8' });
+  assert.match(bootstrap(), /Imported 24 gallery photos and 10 Top Board members/);
+  assert.match(bootstrap(), /Imported 0 gallery photos and 0 Top Board members/);
+  const restored = (await call(publicClient, 'homepageShowcase')).data;
+  assert.equal(restored.photos.length, 28);
+  assert.equal(restored.board.length, 13);
+  assert.equal(restored.photos.find(photo => photo.id === 'existing-swara')?.title, 'Updated existing title');
+  assert.equal(restored.board.some(member => member.name === 'Kavishka Shenal'), false);
 
   const application = {
     name: 'Applicant', email: 'applicant@example.test', phone: '', artCategory: 'music',

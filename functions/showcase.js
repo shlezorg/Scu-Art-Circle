@@ -18,7 +18,7 @@ export function safeUrl(value) {
   return /^(?:#(?!\/)|\/(?!\/)|ASSETS\/)/.test(url) ? url : '';
 }
 
-export function galleryPhoto(item) {
+function galleryPhoto(item) {
   if (!item || item.type === 'video' || item.mediaType === 'video') return null;
   const src = safeUrl(item.src);
   if (!src || src.startsWith('#')) return null;
@@ -27,37 +27,44 @@ export function galleryPhoto(item) {
   } catch {
     return null;
   }
-  return { id: item.id, src, title: text(item.title), category: text(item.category), desc: text(item.desc) };
+  return {
+    id: item.id,
+    src,
+    title: text(item.title),
+    category: text(item.category),
+    desc: text(item.desc),
+    size: ['size-tall', 'size-wide'].includes(item.size) ? item.size : ''
+  };
 }
 
-export function selectPhoto(items, featuredId) {
-  const candidates = items.filter(item => galleryPhoto(item));
-  const explicit = candidates.find(item => item.id === featuredId);
-  if (explicit) return galleryPhoto(explicit);
-  candidates.sort((a, b) => Number(b.featured === true) - Number(a.featured === true) || a.id.localeCompare(b.id));
-  return galleryPhoto(candidates[0]);
+function displayOrder(item) {
+  const value = item.displayOrder;
+  return value !== '' && value != null && Number.isFinite(Number(value)) ? Number(value) : Infinity;
 }
 
-function committeeRole(value) {
-  return text(value).trim().toLowerCase().replace(/[-–—]/g, ' ').replace(/\s+/g, ' ');
+function inDisplayOrder(first, second) {
+  return displayOrder(first) - displayOrder(second) || first.id.localeCompare(second.id, 'en', { numeric: true });
+}
+
+export function selectPhotos(items) {
+  return [...items].sort(inDisplayOrder).flatMap(item => {
+    const photo = galleryPhoto(item);
+    return photo ? [photo] : [];
+  });
 }
 
 export function selectBoard(items) {
-  const order = item => Number.isFinite(Number(item.displayOrder)) ? Number(item.displayOrder) : Infinity;
-  const active = items.filter(item => item.active === true && text(item.name).trim())
-    .sort((a, b) => order(a) - order(b) || a.id.localeCompare(b.id));
-
-  return ['President', 'Vice President'].flatMap(role => {
-    const member = active.find(item => committeeRole(item.role) === role.toLowerCase());
-    return member ? [{
+  return items
+    .filter(item => item.active !== false && text(item.name).trim())
+    .sort(inDisplayOrder)
+    .map(member => ({
       id: member.id,
       name: member.name,
-      role,
+      role: text(member.role).trim().replace(/^Event Coordinates$/i, 'Event Coordinator'),
       image: safeUrl(member.image),
       bio: text(member.bio),
       linkedin: safeUrl(member.linkedin),
       instagram: safeUrl(member.instagram),
       twitter: safeUrl(member.twitter)
-    }] : [];
-  });
+    }));
 }

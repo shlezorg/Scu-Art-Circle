@@ -212,6 +212,3 @@ export async function clearAllActivityLogs(logsList: any[]) {
   }
 }
 
-export async function featureGalleryPhoto(id: string) {
-  await setDocument('showcase', 'singleton', { featuredGalleryId: id });
-}

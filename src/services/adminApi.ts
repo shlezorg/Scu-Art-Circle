@@ -7,6 +7,7 @@ export interface ShowcasePhoto {
   title: string;
   category: string;
   desc: string;
+  size: 'size-tall' | 'size-wide' | '';
 }
 
 export interface BoardMember {
@@ -21,7 +22,7 @@ export interface BoardMember {
 }
 
 interface HomepageShowcase {
-  photo: ShowcasePhoto | null;
+  photos: ShowcasePhoto[];
   board: BoardMember[];
 }
 

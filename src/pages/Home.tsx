@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useFirestoreDoc, useFirestoreCollection } from '../hooks/useFirestore';
 import { serverTimestamp } from '../firebase/firestore';
 import { getShowcase, submitRsvp } from '../services/adminApi';
@@ -18,6 +18,52 @@ import '../CSS/Sections/faq.css';
 import '../CSS/Sections/contact.css';
 import '../CSS/Sections/footer.css';
 
+const galleryCategories: Record<string, string> = {
+    music: 'Music', dance: 'Dance', drama: 'Drama', visual: 'Visual Arts'
+};
+
+function GalleryLightbox({ photo, position, total, onClose, onMove }: {
+    photo: ShowcasePhoto;
+    position: number;
+    total: number;
+    onClose: () => void;
+    onMove: (direction: number) => void;
+}) {
+    const dialog = useRef<HTMLDialogElement>(null);
+
+    useEffect(() => {
+        const element = dialog.current;
+        element?.showModal();
+        return () => element?.close();
+    }, []);
+
+    return (
+        <dialog ref={dialog} className="gallery-lightbox" aria-label="Gallery photo"
+            onCancel={event => { event.preventDefault(); onClose(); }}
+            onClick={event => { if (event.target === event.currentTarget) onClose(); }}
+            onKeyDown={event => {
+                if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+                    event.preventDefault();
+                    onMove(event.key === 'ArrowLeft' ? -1 : 1);
+                }
+            }}>
+            <div className="gallery-lightbox-content">
+                <button type="button" className="gallery-lightbox-close" aria-label="Close photo" autoFocus onClick={onClose}>×</button>
+                <img src={photo.src} alt={photo.title || 'Art Circle gallery photo'} />
+                <div className="gallery-lightbox-controls">
+                    {total > 1 && <button type="button" aria-label="Previous photo" onClick={() => onMove(-1)}>‹</button>}
+                    <div className="gallery-lightbox-caption" aria-live="polite">
+                        <h3>{photo.title || 'Art Circle gallery'}</h3>
+                        {photo.desc && <p>{photo.desc}</p>}
+                        <span>{position} / {total}</span>
+                    </div>
+                    {total > 1 && <button type="button" aria-label="Next photo" onClick={() => onMove(1)}>›</button>}
+                </div>
+            </div>
+        </dialog>
+    );
+}
+
 export default function Home() {
     // ----------------------------------------------------------------------
     // DATABASE BINDINGS
@@ -30,19 +76,20 @@ export default function Home() {
     const settings = { ...DEFAULT_SETTINGS, ...savedSettings };
     const hero = { ...DEFAULT_HERO, ...savedHero };
     const about = { ...DEFAULT_ABOUT, ...savedAbout };
-    const [featuredPhoto, setFeaturedPhoto] = useState<ShowcasePhoto | null>(null);
+    const [photos, setPhotos] = useState<ShowcasePhoto[]>([]);
     const [board, setBoard] = useState<BoardMember[]>([]);
-    const [showcaseError, setShowcaseError] = useState(false);
+    const [showcaseStatus, setShowcaseStatus] = useState<'loading' | 'ready' | 'error'>('loading');
 
     useEffect(() => {
         let active = true;
         getShowcase().then(data => {
             if (active) {
-                setFeaturedPhoto(data.photo);
+                setPhotos(data.photos);
                 setBoard(data.board);
+                setShowcaseStatus('ready');
             }
         }, () => {
-            if (active) setShowcaseError(true);
+            if (active) setShowcaseStatus('error');
         });
         return () => { active = false; };
     }, []);
@@ -57,8 +104,11 @@ export default function Home() {
     // Modals, Drawers & Lightboxes
     const [rsvpDrawer, setRsvpDrawer] = useState<{ open: boolean; event: any }>({ open: false, event: null });
     const [membershipDrawer, setMembershipDrawer] = useState(false);
-    const [photoOpen, setPhotoOpen] = useState(false);
-    const [manifestoModal, setManifestoModal] = useState<{ open: boolean; member: any }>({ open: false, member: null });
+    const [galleryCategory, setGalleryCategory] = useState('');
+    const [photoIndex, setPhotoIndex] = useState<number | null>(null);
+    const photoCategories = [...new Set(photos.map(photo => photo.category).filter(Boolean))];
+    const visiblePhotos = galleryCategory ? photos.filter(photo => photo.category === galleryCategory) : photos;
+    const activePhoto = photoIndex === null ? undefined : visiblePhotos[photoIndex];
 
     // Contact Form State
     const [contactName, setContactName] = useState('');
@@ -90,7 +140,6 @@ export default function Home() {
     const handleBackdropClick = () => {
         setRsvpDrawer({ open: false, event: null });
         setMembershipDrawer(false);
-        setManifestoModal({ open: false, member: null });
     };
 
     // ----------------------------------------------------------------------
@@ -447,13 +496,29 @@ export default function Home() {
                     <h2>Moments That Define <span>ArtCircle</span></h2>
                 </div>
 
-                {featuredPhoto && (
-                    <button className="gallery-featured" onClick={() => setPhotoOpen(true)}>
-                        <img src={featuredPhoto.src} alt={featuredPhoto.title} loading="lazy" />
-                        <span>{featuredPhoto.title}</span>
-                    </button>
+                {photoCategories.length > 1 && (
+                    <div className="gallery-filter-bar" aria-label="Filter gallery">
+                        <button type="button" className={galleryCategory ? 'filter-btn' : 'filter-btn active'}
+                            aria-pressed={!galleryCategory} onClick={() => setGalleryCategory('')}>All photos</button>
+                        {photoCategories.map(category => (
+                            <button type="button" key={category} className={galleryCategory === category ? 'filter-btn active' : 'filter-btn'}
+                                aria-pressed={galleryCategory === category} onClick={() => setGalleryCategory(category)}>
+                                {galleryCategories[category] || category}
+                            </button>
+                        ))}
+                    </div>
                 )}
-                {showcaseError && <p className="showcase-status">The gallery is temporarily unavailable.</p>}
+                {showcaseStatus === 'loading' && <p className="showcase-status" role="status">Loading gallery…</p>}
+                {showcaseStatus === 'error' && <p className="showcase-status">The gallery is temporarily unavailable.</p>}
+                {showcaseStatus === 'ready' && !photos.length && <p className="showcase-status">No photos have been published yet.</p>}
+                <div className="gallery-grid">
+                    {visiblePhotos.map((photo, index) => (
+                        <button type="button" className={`gallery-item ${photo.size}`} key={photo.id} onClick={() => setPhotoIndex(index)}>
+                            <img src={photo.src} alt={photo.title || 'Art Circle gallery photo'} loading="lazy" decoding="async" />
+                            {photo.title && <span className="gallery-item-title">{photo.title}</span>}
+                        </button>
+                    ))}
+                </div>
             </section>
 
             {/* COMMITTEE MEMBERS */}
@@ -463,26 +528,32 @@ export default function Home() {
                     <h2>Meet the People Behind <span>ArtCircle</span></h2>
                 </div>
 
-                {showcaseError && <p className="showcase-status">The Top Board is temporarily unavailable.</p>}
+                {showcaseStatus === 'loading' && <p className="showcase-status" role="status">Loading Top Board…</p>}
+                {showcaseStatus === 'error' && <p className="showcase-status">The Top Board is temporarily unavailable.</p>}
+                {showcaseStatus === 'ready' && !board.length && <p className="showcase-status">No members have been published yet.</p>}
                 <div className="team-grid top-board-grid">
-                    {board.map(m => (
-                        <div className="member-card" key={m.id}>
+                    {board.map(member => (
+                        <article className="member-card" key={member.id}>
                             <div className="member-card-img-wrapper">
-                                <img src={m.image || '/ASSETS/logos/logo.jpg'} alt={m.name} loading="lazy" />
-                                <div className="member-card-overlay">
-                                    <div className="member-socials">
-                                        <a href={m.linkedin || '#'} className="social-icon"><i className="fab fa-linkedin-in"></i></a>
-                                        <a href={m.instagram || '#'} className="social-icon"><i className="fab fa-instagram"></i></a>
-                                        <a href={m.twitter || '#'} className="social-icon"><i className="fab fa-twitter"></i></a>
-                                    </div>
-                                    <button className="view-bio-btn" onClick={() => setManifestoModal({ open: true, member: m })}>Read Bio</button>
-                                </div>
+                                <img src={member.image || '/ASSETS/logos/logo.jpg'} alt={member.image ? member.name : ''} loading="lazy" />
                             </div>
                             <div className="member-card-info">
-                                <h3>{m.name}</h3>
-                                <span className="member-role">{m.role}</span>
+                                <h3>{member.name}</h3>
+                                <p className="member-role">{member.role}</p>
+                                {member.bio && <p className="member-bio">{member.bio}</p>}
+                                <div className="member-socials">
+                                    {[
+                                        [member.linkedin, 'LinkedIn', 'fab fa-linkedin-in'],
+                                        [member.instagram, 'Instagram', 'fab fa-instagram'],
+                                        [member.twitter, 'X', 'fab fa-twitter']
+                                    ].map(([url, label, icon]) => url && url !== '#' && (
+                                        <a key={label} href={url} className="social-icon" aria-label={`${member.name} on ${label}`}>
+                                            <i className={icon} aria-hidden="true" />
+                                        </a>
+                                    ))}
+                                </div>
                             </div>
-                        </div>
+                        </article>
                     ))}
                 </div>
             </section>
@@ -594,7 +665,7 @@ export default function Home() {
             </footer>
 
             {/* DRAWERS, MODALS & BACKDROP OVERLAYS */}
-            {(rsvpDrawer.open || membershipDrawer || manifestoModal.open) && (
+            {(rsvpDrawer.open || membershipDrawer) && (
                 <div className="overlay-backdrop active" onClick={handleBackdropClick}></div>
             )}
 
@@ -658,31 +729,11 @@ export default function Home() {
                 </div>
             </div>
 
-            {/* Team Manifesto Modal */}
-            <div className={`premium-modal ${manifestoModal.open ? 'active' : ''}`} style={{ display: manifestoModal.open ? 'block' : 'none' }}>
-                <button className="modal-close" onClick={() => setManifestoModal({ open: false, member: null })}><i className="fas fa-xmark"></i></button>
-                {manifestoModal.member && (
-                    <div className="modal-body">
-                        <img src={manifestoModal.member.image} alt={manifestoModal.member.name} className="modal-img" style={{ width: '100%', height: '220px', objectFit: 'cover', borderRadius: '14px', marginBottom: '16px', border: '1.5px solid var(--gold)' }} />
-                        <h4 className="modal-name" style={{ fontFamily: 'Outfit', fontSize: '1.4rem', color: '#fff' }}>{manifestoModal.member.name}</h4>
-                        <span className="modal-role" style={{ color: 'var(--gold)', fontSize: '0.8rem', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '1px' }}>{manifestoModal.member.role}</span>
-                        <p className="modal-bio" style={{ color: 'rgba(255,255,255,0.7)', lineHeight: 1.6, marginTop: '14px', fontStyle: 'italic' }}>"{manifestoModal.member.bio}"</p>
-                    </div>
-                )}
-            </div>
-
-            {photoOpen && featuredPhoto && (
-                <div className="premium-lightbox active" role="dialog" aria-modal="true" aria-label="Featured gallery photo"
-                    onClick={() => setPhotoOpen(false)} onKeyDown={event => { if (event.key === 'Escape') setPhotoOpen(false); }}>
-                    <button className="lightbox-close" aria-label="Close photo" autoFocus onClick={() => setPhotoOpen(false)}><i className="fas fa-xmark"></i></button>
-                    <div className="lightbox-content-wrapper" onClick={event => event.stopPropagation()}>
-                        <img src={featuredPhoto.src} alt={featuredPhoto.title} className="lightbox-img" />
-                    </div>
-                    <div className="lightbox-caption">
-                        <h4 className="lightbox-title">{featuredPhoto.title}</h4>
-                        <p>{featuredPhoto.desc}</p>
-                    </div>
-                </div>
+            {activePhoto && photoIndex !== null && (
+                <GalleryLightbox photo={activePhoto} position={photoIndex + 1} total={visiblePhotos.length}
+                    onClose={() => setPhotoIndex(null)}
+                    onMove={direction => setPhotoIndex(index => (index === null ? null :
+                        (index + direction + visiblePhotos.length) % visiblePhotos.length))} />
             )}
 
             {/* Toast System */}

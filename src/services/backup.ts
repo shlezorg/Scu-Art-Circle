@@ -2,7 +2,7 @@ import { doc, writeBatch } from 'firebase/firestore';
 import { db } from '../firebase/config';
 import { getCollectionData, getDocument } from '../firebase/firestore';
 
-const singletons = ['settings', 'hero', 'about', 'showcase'];
+const singletons = ['settings', 'hero', 'about'];
 const collections = ['categories', 'events', 'gallery', 'team', 'announcements'];
 
 function record(value: unknown): value is Record<string, unknown> {
