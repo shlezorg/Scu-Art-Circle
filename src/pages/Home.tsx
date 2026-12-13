@@ -78,7 +78,7 @@ export default function Home() {
     const about = { ...DEFAULT_ABOUT, ...savedAbout };
     const [photos, setPhotos] = useState<ShowcasePhoto[]>([]);
     const [board, setBoard] = useState<BoardMember[]>([]);
-    const [showcaseStatus, setShowcaseStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+    const [showcaseStatus, setShowcaseStatus] = useState<'loading' | 'ready' | 'preview' | 'error'>('loading');
 
     useEffect(() => {
         let active = true;
@@ -86,7 +86,7 @@ export default function Home() {
             if (active) {
                 setPhotos(data.photos);
                 setBoard(data.board);
-                setShowcaseStatus('ready');
+                setShowcaseStatus(data.preview ? 'preview' : 'ready');
             }
         }, () => {
             if (active) setShowcaseStatus('error');
@@ -507,6 +507,9 @@ export default function Home() {
                             </button>
                         ))}
                     </div>
+                )}
+                {showcaseStatus === 'preview' && (
+                    <p className="showcase-status">Local preview is showing the bundled gallery photos and Top Board profiles while Firebase is offline.</p>
                 )}
                 {showcaseStatus === 'loading' && <p className="showcase-status" role="status">Loading gallery…</p>}
                 {showcaseStatus === 'error' && <p className="showcase-status">The gallery is temporarily unavailable.</p>}

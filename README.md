@@ -13,7 +13,9 @@ Open `/admin` and sign in with the email of a provisioned Firebase account.
 
 ## Local development
 
-Use Node.js 22. Install both packages and start the Firebase emulators in one terminal.
+Use Node.js 22. For a quick homepage preview, run `npm ci` and `npm run dev`. The development server shows bundled gallery photos and board profiles if Firebase is unreachable.
+
+To test admin sign-in, edits and submissions locally, use Java 21 and start the Firebase emulators in one terminal.
 
 ```sh
 npm ci

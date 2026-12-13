@@ -24,10 +24,24 @@ export interface BoardMember {
 interface HomepageShowcase {
   photos: ShowcasePhoto[];
   board: BoardMember[];
+  preview?: true;
 }
 
-export async function getShowcase() {
-  return (await httpsCallable<void, HomepageShowcase>(functions, 'homepageShowcase')()).data;
+export async function getShowcase(): Promise<HomepageShowcase> {
+  const request = httpsCallable<void, HomepageShowcase>(
+    functions, 'homepageShowcase', import.meta.env.DEV ? { timeout: 4000 } : undefined
+  );
+
+  if (import.meta.env.DEV) {
+    try {
+      return (await request()).data;
+    } catch {
+      const { getBundledShowcase } = await import('./showcasePreview.js');
+      return { ...getBundledShowcase(), preview: true };
+    }
+  }
+
+  return (await request()).data;
 }
 
 export async function manageAdmin(data: Record<string, unknown>) {
