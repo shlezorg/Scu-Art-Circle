@@ -1,38 +1,47 @@
 import { useState, useEffect } from 'react';
 import { subscribeToCollection, subscribeToDocument } from '../firebase/firestore';
 
-/**
- * Real-time Firestore Collection subscription hook.
- */
-export function useFirestoreCollection(colName: string) {
+export function useFirestoreCollection(name: string, enabled = true, field?: string, value?: string | boolean) {
   const [data, setData] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(enabled);
+  const [error, setError] = useState<Error | null>(null);
 
   useEffect(() => {
-    const unsubscribe = subscribeToCollection(colName, (list) => {
+    setData([]);
+    setError(null);
+    setLoading(enabled);
+    if (!enabled) return;
+    const visibility = field && value !== undefined ? { field, value } : undefined;
+    return subscribeToCollection(name, list => {
       setData(list);
       setLoading(false);
-    });
-    return () => unsubscribe();
-  }, [colName]);
+    }, error => {
+      setError(error);
+      setLoading(false);
+    }, visibility);
+  }, [name, enabled, field, value]);
 
-  return [data, loading] as const;
+  return [data, loading, error] as const;
 }
 
-/**
- * Real-time Firestore Document singleton subscription hook.
- */
-export function useFirestoreDoc(colName: string, docId: string) {
+export function useFirestoreDoc(name: string, id: string, enabled = true) {
   const [data, setData] = useState<any | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(enabled);
+  const [error, setError] = useState<Error | null>(null);
 
   useEffect(() => {
-    const unsubscribe = subscribeToDocument(colName, docId, (docData) => {
-      setData(docData);
+    setData(null);
+    setError(null);
+    setLoading(enabled);
+    if (!enabled) return;
+    return subscribeToDocument(name, id, value => {
+      setData(value);
+      setLoading(false);
+    }, error => {
+      setError(error);
       setLoading(false);
     });
-    return () => unsubscribe();
-  }, [colName, docId]);
+  }, [name, id, enabled]);
 
-  return [data, loading] as const;
+  return [data, loading, error] as const;
 }

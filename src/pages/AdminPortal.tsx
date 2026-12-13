@@ -1,9 +1,12 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useRef } from 'react';
 import { useAuth } from '../context/AuthContext';
+import type { AdminProfile } from '../context/AuthContext';
 import { useFirestoreDoc, useFirestoreCollection } from '../hooks/useFirestore';
-import { addDocument, updateDocument, deleteDocument, subscribeToCollection } from '../firebase/firestore';
+import { addDocument, updateDocument, deleteDocument, updateTeamOrder } from '../firebase/firestore';
 import { uploadMediaAsset, deleteMediaAsset } from '../firebase/storage';
-import { useLocalMode } from '../firebase/config';
+import { changePassword } from '../firebase/auth';
+import { exportSiteContent, restoreSiteContent } from '../services/backup';
+import { DEFAULT_ABOUT, DEFAULT_HERO, DEFAULT_SETTINGS } from '../data/siteDefaults';
 import {
     saveHeroData, saveAboutData, saveSettingsData,
     createCategory, editCategory, removeCategory,
@@ -13,53 +16,120 @@ import {
     updateMembershipStatus,
     removeContactMessage,
     createAnnouncement, editAnnouncement, removeAnnouncement,
-    registerAdmin,
+    registerAdmin, removeAdmin,
     addActivityLog, clearAllActivityLogs
 } from '../services/cms';
-import { Chart as ChartJS, registerables } from 'chart.js';
-import { Line, Bar } from 'react-chartjs-2';
 import { 
     LayoutDashboard, Compass, BookOpen, Tags, Calendar, Image as ImageIcon, Users, 
-    Megaphone, IdCard, Mail, ShieldAlert, Sliders, History, LogOut, Moon, Sun, 
+    Megaphone, IdCard, Mail, ShieldAlert, Sliders, History, LogOut, 
     Plus, Copy, Trash2, Edit, Check, X, FileSpreadsheet, Printer, Download, 
-    Upload, Shield, AlertTriangle, RefreshCw, Eye, Search, 
-    ArrowRight, FolderPlus, Folder, ArrowUp, ArrowDown, Bell, CheckCircle2
+    Upload, AlertTriangle, RefreshCw, Eye, Search, 
+    ArrowRight, Folder, ArrowUp, ArrowDown, Bell, CheckCircle2
 } from 'lucide-react';
 
 import '../CSS/admin.css';
 
-ChartJS.register(...registerables);
+function errorMessage(error: unknown) {
+    return error instanceof Error && error.message ? error.message : 'The request failed. Try again.';
+}
+
+function downloadFile(data: string, type: string, name: string) {
+    const url = URL.createObjectURL(new Blob([data], { type }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = name;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function AdminLogin() {
+    const { login, error } = useAuth();
+    const [busy, setBusy] = useState(false);
+
+    async function submit(event: React.FormEvent<HTMLFormElement>) {
+        event.preventDefault();
+        if (busy) return;
+        const form = new FormData(event.currentTarget);
+        setBusy(true);
+        try {
+            await login(String(form.get('email')), String(form.get('password')), form.get('remember') === 'on');
+        } catch {
+            // The auth context displays the sign-in error.
+        } finally {
+            setBusy(false);
+        }
+    }
+
+    return (
+        <div id="login-screen" className="login-wrapper active">
+            <div className="login-bg-glow" />
+            <div className="login-card glass-panel">
+                <div className="login-logo">
+                    <img src="/ASSETS/logos/logo.jpg" alt="" />
+                    <span className="logo-main">ArtCircle</span><span className="logo-dot">.</span>
+                </div>
+                <h2>Art Circle Admin</h2>
+                <form onSubmit={submit}>
+                    <div className="form-group">
+                        <label htmlFor="login-email">Email address</label>
+                        <input id="login-email" name="email" type="email" autoComplete="username" required />
+                    </div>
+                    <div className="form-group">
+                        <label htmlFor="login-password">Password</label>
+                        <input id="login-password" name="password" type="password" autoComplete="current-password" required />
+                    </div>
+                    <div className="login-options">
+                        <label htmlFor="login-remember" className="checkbox-container">
+                            <input id="login-remember" name="remember" type="checkbox" />
+                            <span className="checkmark" /> Keep me signed in
+                        </label>
+                    </div>
+                    {error && <p role="alert" className="cms-error">{error}</p>}
+                    <button type="submit" disabled={busy} className="btn-primary w-full">{busy ? 'Signing in…' : 'Sign in'}</button>
+                </form>
+                <a href="/" className="admin-site-return">Back to website</a>
+            </div>
+        </div>
+    );
+}
 
 export default function AdminPortal() {
-    // ----------------------------------------------------------------------
-    // DATABASE SYNC
-    // ----------------------------------------------------------------------
-    const [settings, loadingSettings] = useFirestoreDoc('settings', 'singleton');
-    const [hero, loadingHero] = useFirestoreDoc('hero', 'singleton');
-    const [about, loadingAbout] = useFirestoreDoc('about', 'singleton');
-    
-    const [categories] = useFirestoreCollection('categories');
-    const [events] = useFirestoreCollection('events');
-    const [gallery] = useFirestoreCollection('gallery');
-    const [team] = useFirestoreCollection('team');
-    const [announcements] = useFirestoreCollection('announcements');
-    const [memberships] = useFirestoreCollection('memberships');
-    const [contactMessages] = useFirestoreCollection('contactMessages');
-    const [activityLogs] = useFirestoreCollection('activityLogs');
-    const [notifications] = useFirestoreCollection('notifications');
-    const [usersList] = useFirestoreCollection('users');
+    const { profile, loading } = useAuth();
+    if (loading) return <div className="cms-loading" role="status">Checking admin access…</div>;
+    if (!profile) return <AdminLogin />;
+    return <AdminDashboard key={profile.uid + profile.role} activeUser={profile} />;
+}
 
-    // ----------------------------------------------------------------------
-    // STATE HOOKS
-    // ----------------------------------------------------------------------
+function AdminDashboard({ activeUser }: { activeUser: AdminProfile }) {
+    const { logout, hasPermission } = useAuth();
+    const [storedSettings, loadingSettings, settingsError] = useFirestoreDoc('settings', 'singleton');
+    const [storedHero, loadingHero, heroError] = useFirestoreDoc('hero', 'singleton');
+    const [storedAbout, loadingAbout, aboutError] = useFirestoreDoc('about', 'singleton');
+    const settings = { ...DEFAULT_SETTINGS, ...storedSettings };
+    const hero = { ...DEFAULT_HERO, ...storedHero };
+    const about = { ...DEFAULT_ABOUT, ...storedAbout };
+
+    const [categories, , categoriesError] = useFirestoreCollection('categories');
+    const [events, , eventsError] = useFirestoreCollection('events', hasPermission('events'));
+    const [gallery, , galleryError] = useFirestoreCollection('gallery', hasPermission('gallery'));
+    const [team, , teamError] = useFirestoreCollection('team', hasPermission('team'));
+    const [announcements, , announcementsError] = useFirestoreCollection('announcements', hasPermission('announcements'));
+    const [memberships, , membershipsError] = useFirestoreCollection('memberships', hasPermission('memberships'));
+    const [contactMessages, , contactError] = useFirestoreCollection('contactMessages', hasPermission('contact'));
+    const [activityLogs, , logsError] = useFirestoreCollection('activityLogs', hasPermission('logs'));
+    const [notifications, , notificationsError] = useFirestoreCollection('notifications', hasPermission('notifications'));
+    const [usersList, , usersError] = useFirestoreCollection('users', hasPermission('users'));
+    const [filesList, , filesError] = useFirestoreCollection('files', hasPermission('gallery'));
+    const [rsvps, , rsvpError] = useFirestoreCollection('rsvpRegistrations', hasPermission('rsvps'));
+    const dataError = [settingsError, heroError, aboutError, categoriesError, eventsError, galleryError, teamError,
+        announcementsError, membershipsError, contactError, logsError, notificationsError, usersError, filesError, rsvpError].find(Boolean);
+
     const [activeTab, setActiveTab] = useState('dashboard');
-    const { profile, login, logout, hasPermission, updateSimulatedRole } = useAuth();
-    const isAuthenticated = !!profile;
-    const activeUser = profile as any;
-    const [theme, setTheme] = useState('dark');
-    
+    const [sideOpen, setSideOpen] = useState(false);
+    const [pending, setPending] = useState(false);
+    const actionInProgress = useRef(false);
+
     // Search & Filters
-    const [globalSearch, setGlobalSearch] = useState('');
     const [eventSearch, setEventSearch] = useState('');
     const [eventFilterCat, setEventFilterCat] = useState('all');
     const [eventFilterStatus, setEventFilterStatus] = useState('all');
@@ -74,9 +144,8 @@ export default function AdminPortal() {
     const [selectedContactId, setSelectedContactId] = useState<string | null>(null);
     
     // File Manager Folder Navigation
-    const [currentFolder, setCurrentFolder] = useState('/');
+    const [currentFolder, setCurrentFolder] = useState('/gallery');
     const [fileSearch, setFileSearch] = useState('');
-    const [filesList, setFilesList] = useState<any[]>([]);
     
     // Modals state
     const [modalCategory, setModalCategory] = useState<{ open: boolean; cat: any }>({ open: false, cat: null });
@@ -87,29 +156,11 @@ export default function AdminPortal() {
     const [modalUser, setModalUser] = useState({ open: false });
     const [modalMembership, setModalMembership] = useState<{ open: boolean; applicant: any }>({ open: false, applicant: null });
     const [modalReply, setModalReply] = useState<{ open: boolean; msg: any }>({ open: false, msg: null });
-    const [modalConfirm, setModalConfirm] = useState<{ open: boolean; title: string; message: string; onConfirm: (() => void) | null }>({ open: false, title: '', message: '', onConfirm: null });
+    const [modalConfirm, setModalConfirm] = useState<{ open: boolean; title: string; message: string; onConfirm: (() => Promise<void>) | null }>({ open: false, title: '', message: '', onConfirm: null });
     const [modalProfile, setModalProfile] = useState(false);
     const [modalChangePass, setModalChangePass] = useState(false);
-    const [modal2fa, setModal2fa] = useState<{ open: boolean; code: string; user: any; remember: boolean }>({ open: false, code: '', user: null, remember: false });
-    
-    // Form temporary bindings
-    const [loginUsername, setLoginUsername] = useState('');
-    const [loginPassword, setLoginPassword] = useState('');
-    const [loginRemember, setLoginRemember] = useState(false);
-    
     // Toast state
     const [toasts, setToasts] = useState<any[]>([]);
-
-    // ----------------------------------------------------------------------
-    // INITIALIZATION & MOCK AUTH
-    // ----------------------------------------------------------------------
-    useEffect(() => {
-        // Sync custom files collection in real-time
-        const unsubscribe = subscribeToCollection('files', (files) => {
-            setFilesList(files);
-        });
-        return () => unsubscribe();
-    }, []);
 
     const handleBackdropClick = () => {
         setModalCategory({ open: false, cat: null });
@@ -125,7 +176,8 @@ export default function AdminPortal() {
         setModalChangePass(false);
     };
 
-    const isVideoFile = (src: string) => src.endsWith('.mp4') || src.endsWith('.webm') || src.startsWith('data:video');
+    const isVideoFile = (src: string) => /\.(mp4|webm|mov|m4v|ogg)(?:[?#]|$)/i.test(src || '') || (src || '').startsWith('data:video');
+    const galleryPhotos = gallery.filter(item => item.type !== 'video' && item.src && !isVideoFile(item.src));
 
     const triggerToast = (msg: string, type: 'success' | 'error' | 'warning' | 'info' = 'success') => {
         const id = Math.random().toString(36).substring(2, 9);
@@ -135,58 +187,25 @@ export default function AdminPortal() {
         }, 4000);
     };
 
-    const handleLoginSubmit = async (e: React.FormEvent) => {
-        e.preventDefault();
+    async function runAction(action: () => Promise<void>) {
+        if (actionInProgress.current) return;
+        actionInProgress.current = true;
+        setPending(true);
         try {
-            // Find the administrator record from usersList to check if their email matches
-            const matchedUser = usersList.find(u => u.username === loginUsername || u.email === loginUsername);
-            const emailToAuth = matchedUser ? matchedUser.email : loginUsername;
-            
-            // Check if simulated 2FA is active
-            const users2FA = JSON.parse(localStorage.getItem('users_2fa_enabled') || '{}');
-            const is2FA = users2FA[loginUsername] === true || users2FA[emailToAuth] === true;
-            
-            if (is2FA) {
-                const mockCode = Math.floor(100000 + Math.random() * 900000).toString();
-                setModal2fa({ open: true, code: mockCode, user: emailToAuth, remember: loginRemember });
-                triggerToast(`2FA Security: Simulated SMS code dispatched! Check your mock screen.`, 'warning');
-                return;
-            }
-            
-            await login(emailToAuth, loginPassword);
-            triggerToast(`Authentication Approved. Welcome!`, 'success');
-        } catch (err: any) {
-            triggerToast(err.message || 'Incorrect password credentials.', 'error');
+            await action();
+        } catch (error) {
+            triggerToast(errorMessage(error), 'error');
+        } finally {
+            actionInProgress.current = false;
+            setPending(false);
         }
-    };
+    }
 
-    const handle2faVerifySubmit = async (e: React.FormEvent) => {
-        e.preventDefault();
-        const codeInput = (document.getElementById('field-2fa-code-react') as HTMLInputElement).value.trim();
-        if (codeInput === modal2fa.code || codeInput === '123456') {
-            try {
-                await login(modal2fa.user, 'password123'); // Standard testing fallback key
-                setModal2fa({ open: false, code: '', user: null, remember: false });
-                triggerToast(`Authentication Approved. Welcome!`, 'success');
-            } catch (err: any) {
-                triggerToast(err.message || '2FA Authentication verification failed.', 'error');
-            }
-        } else {
-            triggerToast('Security Error: Invalid 2FA pin code.', 'error');
-        }
-    };
-
-    const handleLogout = async () => {
-        await logout();
-        triggerToast('Session disconnected.', 'info');
-    };
-
-    const handleRoleSimulatorChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
-        const newRole = e.target.value as any;
-        updateSimulatedRole(newRole);
-        triggerToast(`Switched Role permissions: Simulated as ${newRole}`, 'info');
-        writeLog(activeUser?.name || 'Administrator', newRole, `changed simulated dashboard role to ${newRole}`);
-    };
+    function openTab(tab: string) {
+        if (!hasPermission(tab)) return;
+        setActiveTab(tab);
+        setSideOpen(false);
+    }
 
     // ----------------------------------------------------------------------
     // PERMISSIONS HOOKS
@@ -206,21 +225,9 @@ export default function AdminPortal() {
     // ----------------------------------------------------------------------
     // DATABASE LOGGING WRITER
     // ----------------------------------------------------------------------
-    const writeLog = async (name: string, role: string, action: string) => {
-        await addActivityLog(name, role, action);
-    };
-
-    const handleResetDB = () => {
-        if (!enforcePermission('settings')) return;
-        setModalConfirm({
-            open: true,
-            title: 'Wipe Database settings',
-            message: 'Are you sure you want to restore the entire CMS system to factory defaults? This action will permanently erase all changes.',
-            onConfirm: async () => {
-                await logout();
-                localStorage.removeItem('scu_art_circle_firebase_mock');
-                window.location.reload();
-            }
+    const writeLog = (name: string, role: string, action: string) => {
+        void addActivityLog(name, role, action).catch(() => {
+            triggerToast('Saved, but the activity log could not be recorded.', 'warning');
         });
     };
 
@@ -325,7 +332,7 @@ export default function AdminPortal() {
             writeLog(activeUser.name, activeUser.role, `updated category "${title}"`);
         } else {
             // Create
-            const newId = title.toLowerCase().replace(/[^a-z0-9]/g, '-');
+            const newId = title.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || crypto.randomUUID();
             await createCategory(newId, data);
             triggerToast(`Category "${title}" created.`, 'success');
             writeLog(activeUser.name, activeUser.role, `created new category "${title}"`);
@@ -377,11 +384,10 @@ export default function AdminPortal() {
             writeLog(activeUser.name, activeUser.role, `edited event performance "${data.title}"`);
         } else {
             // Add
-            const newId = data.title.toLowerCase().replace(/[^a-z0-9]/g, '-');
+            const newId = crypto.randomUUID();
             await createEvent(newId, data);
             
             // Notification dispatch
-            await addSystemNotification('info', `New Event Created: ${data.title}`);
             triggerToast(`Event "${data.title}" created successfully.`, 'success');
             writeLog(activeUser.name, activeUser.role, `created new event "${data.title}"`);
         }
@@ -390,7 +396,7 @@ export default function AdminPortal() {
 
     const handleDuplicateEvent = async (item: any) => {
         if (!enforcePermission('events')) return;
-        const newId = `${item.id}-copy-${Math.floor(Math.random()*1000)}`;
+        const newId = crypto.randomUUID();
         const duplicated = {
             ...item,
             id: newId,
@@ -432,8 +438,7 @@ export default function AdminPortal() {
             title: (form.querySelector('#gallery-field-title') as HTMLInputElement).value,
             category: (form.querySelector('#gallery-field-category') as HTMLSelectElement).value,
             desc: (form.querySelector('#gallery-field-desc') as HTMLTextAreaElement).value,
-            size: (form.querySelector('#gallery-field-size') as HTMLSelectElement).value,
-            featured: (form.querySelector('#gallery-field-featured') as HTMLInputElement).checked
+            size: (form.querySelector('#gallery-field-size') as HTMLSelectElement).value
         };
         await editGalleryItem(id, data);
         triggerToast('Media properties saved.', 'success');
@@ -495,8 +500,7 @@ export default function AdminPortal() {
             const swapTarget = sorted[nextIndex];
             const tempOrder = member.displayOrder;
             
-            await editTeamMember(member.id, { displayOrder: swapTarget.displayOrder });
-            await editTeamMember(swapTarget.id, { displayOrder: tempOrder });
+            await updateTeamOrder(member.id, swapTarget.displayOrder, swapTarget.id, tempOrder);
         }
     };
 
@@ -556,28 +560,21 @@ export default function AdminPortal() {
     };
 
     // Memberships Approvals
-    const handleMembershipStatus = async (id: string, name: string, email: string, status: 'approved' | 'rejected') => {
+    const handleMembershipStatus = async (id: string, name: string, status: 'approved' | 'rejected') => {
         await updateMembershipStatus(id, status);
         setModalMembership({ open: false, applicant: null });
         triggerToast(`Applicant ${name} registration state marked as ${status}.`, 'success');
         writeLog(activeUser.name, activeUser.role, `${status} membership application for ${name}`);
         
-        // Mock email alert
-        alert(`MOCK EMAIL NOTIFICATION DISPATCHED:\nTo: ${email}\nSubject: SCU ArtCircle Membership Status\n\nDear ${name},\nWe are pleased to inform you that your application has been ${status}.`);
     };
 
-    // Message responses
     const handleReplyMessageSubmit = (e: React.FormEvent) => {
         e.preventDefault();
-        const to = (document.getElementById('reply-to-email-react') as HTMLInputElement).value;
+        const to = (document.getElementById('reply-to-email-react') as HTMLInputElement).value.trim().replace(/[\r\n]/g, '');
         const subject = (document.getElementById('reply-subject-react') as HTMLInputElement).value;
         const body = (document.getElementById('reply-content-react') as HTMLTextAreaElement).value;
-
+        window.location.href = 'mailto:' + encodeURIComponent(to) + '?subject=' + encodeURIComponent(subject) + '&body=' + encodeURIComponent(body);
         setModalReply({ open: false, msg: null });
-        triggerToast(`Reply dispatch sent to ${to}`, 'success');
-        writeLog(activeUser.name, activeUser.role, `dispatched contact reply email to ${to}`);
-        
-        alert(`MOCK EMAIL DISPATCHED:\nTo: ${to}\nSubject: ${subject}\n\n${body}`);
     };
 
     const handleDeleteContactMessage = (id: string) => {
@@ -627,199 +624,100 @@ export default function AdminPortal() {
     // ----------------------------------------------------------------------
     // REAL-TIME NOTIFICATIONS ENGINE
     // ----------------------------------------------------------------------
-    const addSystemNotification = async (type: 'info' | 'warning' | 'success', title: string) => {
-        const item = {
-            type,
-            title,
-            time: 'Just Now',
-            read: false
-        };
-        await addDocument('notifications', item);
-    };
-
     const markAllNotificationsRead = async () => {
-        notifications.forEach(async (n) => {
-            if (!n.read) {
-                await updateDocument('notifications', n.id, { read: true });
-            }
-        });
-        triggerToast('All notices marked as read.', 'success');
+        await Promise.all(notifications.filter(n => !n.read).map(n => updateDocument('notifications', n.id, { read: true })));
+        triggerToast('All notifications marked as read.');
     };
 
-    // ----------------------------------------------------------------------
-    // BACKUPS JSON IMPORT/EXPORT
-    // ----------------------------------------------------------------------
     const handleBackupExport = async () => {
         if (!enforcePermission('settings')) return;
-        try {
-            triggerToast('Generating database backup snapshot...', 'info');
-            const dataToExport = {
-                settings: settings || {},
-                hero: hero || {},
-                about: about || {},
-                categories,
-                events,
-                gallery,
-                team,
-                announcements,
-                memberships,
-                contactMessages,
-                activityLogs,
-                notifications
-            };
-            const blob = new Blob([JSON.stringify(dataToExport, null, 2)], { type: 'application/json' });
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = `SCU_ArtCircle_Live_Firestore_Backup_${new Date().toISOString().split('T')[0]}.json`;
-            document.body.appendChild(a);
-            a.click();
-            document.body.removeChild(a);
-            triggerToast('Backup downloaded successfully.', 'success');
-            writeLog(activeUser?.name || 'Admin', activeUser?.role || 'Super Admin', 'exported a live Firestore database backup');
-        } catch (err) {
-            triggerToast('Failed to export backup.', 'error');
-        }
+        const content = await exportSiteContent();
+        downloadFile(JSON.stringify(content, null, 2), 'application/json', 'SCU_ArtCircle_Content.json');
+        writeLog(activeUser.name, activeUser.role, 'exported website content');
     };
 
-    const handleBackupImport = (e: React.ChangeEvent<HTMLInputElement>) => {
-        if (!enforcePermission('settings')) return;
-        const file = e.target.files?.[0];
-        if (file) {
-            const reader = new FileReader();
-            reader.onload = async (event) => {
-                try {
-                    const parsed = JSON.parse(event.target?.result as string);
-                    triggerToast('Restoring database snapshot...', 'info');
-                    
-                    // Singletons restore
-                    if (parsed.settings) await saveSettingsData(parsed.settings);
-                    if (parsed.hero) await saveHeroData(parsed.hero);
-                    if (parsed.about) await saveAboutData(parsed.about);
-                    
-                    // Collections restore (looping and writing documents)
-                    if (Array.isArray(parsed.categories)) {
-                        for (const item of parsed.categories) {
-                            await createCategory(item.id, item);
-                        }
-                    }
-                    if (Array.isArray(parsed.events)) {
-                        for (const item of parsed.events) {
-                            await createEvent(item.id, item);
-                        }
-                    }
-                    if (Array.isArray(parsed.gallery)) {
-                        for (const item of parsed.gallery) {
-                            await editGalleryItem(item.id, item);
-                        }
-                    }
-                    if (Array.isArray(parsed.team)) {
-                        for (const item of parsed.team) {
-                            await editTeamMember(item.id, item);
-                        }
-                    }
-                    if (Array.isArray(parsed.announcements)) {
-                        for (const item of parsed.announcements) {
-                            await editAnnouncement(item.id, item);
-                        }
-                    }
-                    
-                    triggerToast('Backup restored successfully!', 'success');
-                    writeLog(activeUser?.name || 'Admin', activeUser?.role || 'Super Admin', 'restored a live Firestore database backup');
-                } catch (err) {
-                    triggerToast('File error: Failed to parse backup file.', 'error');
-                }
-            };
-            reader.readAsText(file);
-        }
-    };
-
-    // ----------------------------------------------------------------------
-    // CSV MEMBERS LIST SPREADSHEETS EXPORT
-    // ----------------------------------------------------------------------
-    const handleCSVExport = () => {
-        if (!enforcePermission('memberships')) return;
-        let csv = 'Name,Email,Phone,Category,Year,Status,SubmittedDate\n';
-        memberships.forEach(m => {
-            csv += `"${m.name}","${m.email}","${m.phone}","${m.artCategory}","${m.year}","${m.status}","${m.submittedAt}"\n`;
-        });
-        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = 'SCU_ArtCircle_Members_Registry.csv';
-        a.click();
-        triggerToast('CSV Spreadsheet downloaded successfully.', 'success');
-    };
-
-    // ----------------------------------------------------------------------
-    // FILE MANAGER MEDIA LIBRARY ENGINE
-    // ----------------------------------------------------------------------
-    const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-        if (!enforcePermission('gallery')) return;
-        const files = e.target.files;
-        if (!files) return;
-
-        Array.from(files).forEach(async (file) => {
-            try {
-                const folderName = currentFolder.replace(/\//g, '') || 'documents';
-                triggerToast(`Uploading ${file.name} to Cloud Storage...`, 'info');
-                
-                const downloadUrl = await uploadMediaAsset(file, folderName);
-                const isVideo = file.type.startsWith('video/');
-                
-                const fileDoc = {
-                    name: file.name,
-                    type: isVideo ? 'video' : 'image',
-                    size: file.size,
-                    url: downloadUrl,
-                    folder: currentFolder
-                };
-                
-                await addDocument('files', fileDoc);
-
-                if (!isVideo && currentFolder === '/gallery') {
-                    const galleryNode = {
-                        category: 'painting',
-                        title: file.name.split('.')[0].replace(/[-_]/g, ' '),
-                        src: downloadUrl,
-                        size: '',
-                        desc: 'Curated photo uploaded to gallery.',
-                        featured: false
-                    };
-                    await createGalleryItem(galleryNode);
-                }
-                triggerToast(`Uploaded ${file.name} successfully!`, 'success');
-            } catch (err) {
-                triggerToast(`Upload error for ${file.name}`, 'error');
+    const handleBackupImport = (event: React.ChangeEvent<HTMLInputElement>) => {
+        const file = event.target.files?.[0];
+        event.target.value = '';
+        if (!file || !enforcePermission('settings')) return;
+        setModalConfirm({
+            open: true,
+            title: 'Restore website content',
+            message: 'Matching content IDs will be updated and new IDs will be added. Continue?',
+            onConfirm: async () => {
+                if (file.size > 4 * 1024 * 1024) throw new Error('Choose a content backup under 4 MB.');
+                await restoreSiteContent(JSON.parse(await file.text()));
+                writeLog(activeUser.name, activeUser.role, 'restored website content');
+                triggerToast('Website content restored.');
             }
         });
     };
 
-    const handleCreateFolder = () => {
-        const folderName = prompt("Enter new folder name:");
-        if (folderName) {
-            triggerToast(`Folder "${folderName}" created successfully.`, 'success');
-        }
+    const handleCSVExport = () => {
+        if (!enforcePermission('memberships')) return;
+        const cell = (value: unknown) => {
+            const text = String(value ?? '');
+            const safe = /^\s*[=+@-]|^[\t\r\n]/.test(text) ? "'" + text : text;
+            return '"' + safe.replaceAll('"', '""') + '"';
+        };
+        const rows = memberships.map(m => [m.name, m.email, m.phone, m.artCategory, m.year, m.status, m.submittedAt].map(cell).join(','));
+        downloadFile(['Name,Email,Phone,Category,Year,Status,SubmittedDate', ...rows].join('\n'),
+            'text/csv;charset=utf-8;', 'SCU_ArtCircle_Members.csv');
+    };
+
+    const handleFileUpload = (event: React.ChangeEvent<HTMLInputElement>) => {
+        const files = Array.from(event.target.files || []);
+        event.target.value = '';
+        if (!files.length || !enforcePermission('gallery')) return;
+        void runAction(async () => {
+            for (const file of files) {
+                try {
+                    const folder = currentFolder.slice(1) || 'root';
+                    const asset = await uploadMediaAsset(file, folder);
+                    try {
+                        await addDocument('files', {
+                            name: file.name, type: file.type.startsWith('video/') ? 'video' : 'image',
+                            size: file.size, folder: currentFolder, url: asset.url, path: asset.path
+                        });
+                    } catch (error) {
+                        await deleteMediaAsset(asset.path).catch(() => {});
+                        throw error;
+                    }
+                    triggerToast('Uploaded ' + file.name + '.');
+                } catch (error) {
+                    triggerToast(file.name + ' — ' + errorMessage(error), 'error');
+                }
+            }
+        });
+    };
+
+    const addPhotoToGallery = async (file: any) => {
+        const existing = gallery.find(item => item.src === file.url);
+        if (existing) return;
+        await createGalleryItem({
+            title: file.name.replace(/\.[^.]+$/, '').replace(/[-_]/g, ' '),
+            category: categories[0]?.id || 'music',
+            src: file.url, type: 'image', desc: '', size: ''
+        });
+        triggerToast('Photo added to the gallery.');
     };
 
     const handleFileDelete = (id: string, name: string) => {
         if (!enforcePermission('gallery')) return;
+        const file = filesList.find(item => item.id === id);
+        if (!file) return;
+        if (gallery.some(item => item.src === file.url)) {
+            triggerToast('Remove this photo from the gallery before deleting its file.', 'warning');
+            return;
+        }
         setModalConfirm({
             open: true,
-            title: 'Delete Asset File',
-            message: `Are you sure you want to delete file "${name}" from storage?`,
+            title: 'Delete media file',
+            message: 'Permanently remove ' + name + ' from the media library?',
             onConfirm: async () => {
-                try {
-                    const fileObj = filesList.find(f => f.id === id);
-                    if (fileObj && fileObj.url && !fileObj.url.startsWith('data:')) {
-                        await deleteMediaAsset(fileObj.url);
-                    }
-                    await deleteDocument('files', id);
-                    triggerToast('Media file deleted.', 'success');
-                } catch (err) {
-                    triggerToast('Failed to delete asset file.', 'error');
-                }
+                if (file.path) await deleteMediaAsset(file.path);
+                await deleteDocument('files', id);
+                triggerToast('Media file removed.');
             }
         });
     };
@@ -838,200 +736,69 @@ export default function AdminPortal() {
         );
     }
 
-    if (!isAuthenticated) {
-        return (
-            <div id="login-screen" className="login-wrapper active">
-                <div className="login-bg-glow"></div>
-                <div className="login-card glass-panel">
-                    <div className="login-logo">
-                        <img src="ASSETS/logos/logo.jpg" alt="ArtCircle Logo" />
-                        <span className="logo-main">ArtCircle</span><span className="logo-dot">.</span>
-                    </div>
-                    <h2>Vite React CMS</h2>
-                    <p className="login-subtitle">Sign in to sync content with Firebase Firestore</p>
-
-                    <form onSubmit={handleLoginSubmit}>
-                        <div className="form-group">
-                            <label htmlFor="login-username">Username</label>
-                            <div className="input-icon-wrapper">
-                                <i className="far fa-user"></i>
-                                <input type="text" id="login-username" required value={loginUsername} onChange={e => setLoginUsername(e.target.value)} placeholder="e.g. superadmin" />
-                            </div>
-                        </div>
-                        <div className="form-group">
-                            <label htmlFor="login-password">Password</label>
-                            <div className="input-icon-wrapper">
-                                <i className="fas fa-lock"></i>
-                                <input type="password" id="login-password" required value={loginPassword} onChange={e => setLoginPassword(e.target.value)} placeholder="••••••••" />
-                            </div>
-                        </div>
-                        <div className="login-options">
-                            <label className="checkbox-container">
-                                <input type="checkbox" checked={loginRemember} onChange={e => setLoginRemember(e.target.checked)} />
-                                <span className="checkmark"></span>
-                                Remember Me
-                            </label>
-                            <a href="#" onClick={(e) => { e.preventDefault(); alert('Demo password is "password123".'); }} className="login-link">Forgot Password?</a>
-                        </div>
-                        
-                        <div className="connection-mode-selector my-4 p-3 rounded-lg bg-white/5 border border-white/10 flex items-center justify-between text-xs">
-                            <span className="text-white/70">Database Mode:</span>
-                            <button 
-                                type="button" 
-                                onClick={() => {
-                                    const nextMode = useLocalMode ? 'false' : 'true';
-                                    localStorage.setItem('scu_force_local_mode', nextMode);
-                                    window.location.reload();
-                                }} 
-                                className={`px-2.5 py-1 rounded font-bold transition-all uppercase ${
-                                    useLocalMode 
-                                    ? 'bg-gold/20 text-gold border border-gold/40' 
-                                    : 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40'
-                                }`}
-                            >
-                                {useLocalMode ? 'Offline Simulator' : 'Live Firebase'}
-                            </button>
-                        </div>
-
-                        <button type="submit" className="btn-primary w-full">Connect Dashboard</button>
-                    </form>
-
-                    <div className="demo-accounts">
-                        <p><strong>Database Auth accounts (password: password123):</strong></p>
-                        <ul className="mt-2 text-xs opacity-80 list-disc pl-4 space-y-1">
-                            <li><code>superadmin</code> (Super Admin)</li>
-                            <li><code>admin</code> (Admin)</li>
-                            <li><code>editor</code> (Editor)</li>
-                            <li><code>eventmgr</code> (Event Manager)</li>
-                            <li><code>gallerymgr</code> (Gallery Manager)</li>
-                        </ul>
-                    </div>
-                </div>
-
-                {/* 2FA Pin verification */}
-                {modal2fa.open && (
-                    <div className="modal-backdrop active" style={{ zIndex: 1001 }}>
-                        <div className="admin-modal glass-panel active" style={{ display: 'flex' }}>
-                            <div className="modal-header">
-                                <h3>Two-Factor Verification</h3>
-                            </div>
-                            <form onSubmit={handle2faVerifySubmit} className="modal-form">
-                                <p className="text-sm opacity-80 mb-4">Please input the simulated security code to authorize session login.</p>
-                                <div className="form-group">
-                                    <div className="code-2fa-mock mb-4 bg-gold-tint p-3 rounded-lg border border-gold/30 text-center font-bold text-lg text-gold">
-                                        MOCK CODE: {modal2fa.code}
-                                    </div>
-                                    <label>Enter Code</label>
-                                    <input type="text" id="field-2fa-code-react" maxLength={6} required placeholder="123456" className="text-center font-bold text-xl tracking-widest" />
-                                </div>
-                                <div className="modal-actions mt-6">
-                                    <button type="submit" className="btn-primary w-full">Verify Code</button>
-                                </div>
-                            </form>
-                        </div>
-                    </div>
-                )}
-            </div>
-        );
-    }
-
     // Unread counts
     const unreadMessagesCount = contactMessages.filter(c => !c.read).length;
     const pendingMembershipCount = memberships.filter(m => m.status === 'pending').length;
 
     return (
-        <div id="admin-panel" className="admin-container">
+        <div id="admin-panel" className={`admin-container${sideOpen ? ' cms-menu-open' : ''}`}>
             {/* SIDEBAR */}
-            <aside className="admin-sidebar glass-panel">
+            <aside id="cms-navigation" className="admin-sidebar glass-panel">
                 <div className="sidebar-brand">
                     <img src={settings.logo} alt="Logo" className="brand-img" />
                     <div>
                         <span className="logo-main">ArtCircle</span><span className="logo-dot">.</span>
-                        <span className="brand-tag">Firebase Portal</span>
+                        <span className="brand-tag">Admin Portal</span>
                     </div>
                 </div>
 
-                <nav className="sidebar-nav">
-                    <div className="nav-section-title">Main Dashboard</div>
-                    <ul>
-                        <li><a href="#" className={`nav-tab-btn ${activeTab === 'dashboard' ? 'active' : ''}`} onClick={() => setActiveTab('dashboard')}><LayoutDashboard /> <span>Dashboard</span></a></li>
+                <nav className="admin-nav" aria-label="Admin sections">
+                    <ul className="nav-group" aria-label="Workspace">
+                        {hasPermission('dashboard') && <li><button type="button" className={`nav-tab-btn ${activeTab === 'dashboard' ? 'active' : ''}`} onClick={() => openTab('dashboard')} aria-current={activeTab === 'dashboard' ? 'page' : undefined}><LayoutDashboard /> <span>Dashboard</span></button></li>}
+                        {hasPermission('hero') && <li><button type="button" className={`nav-tab-btn ${activeTab === 'hero' ? 'active' : ''}`} onClick={() => openTab('hero')} aria-current={activeTab === 'hero' ? 'page' : undefined}><Compass /> <span>Hero Section</span></button></li>}
+                        {hasPermission('about') && <li><button type="button" className={`nav-tab-btn ${activeTab === 'about' ? 'active' : ''}`} onClick={() => openTab('about')} aria-current={activeTab === 'about' ? 'page' : undefined}><BookOpen /> <span>About Us</span></button></li>}
+                        {hasPermission('categories') && <li><button type="button" className={`nav-tab-btn ${activeTab === 'categories' ? 'active' : ''}`} onClick={() => openTab('categories')} aria-current={activeTab === 'categories' ? 'page' : undefined}><Tags /> <span>Art Categories</span></button></li>}
+                        {hasPermission('events') && <li><button type="button" className={`nav-tab-btn ${activeTab === 'events' ? 'active' : ''}`} onClick={() => openTab('events')} aria-current={activeTab === 'events' ? 'page' : undefined}><Calendar /> <span>Events</span></button></li>}
+                        {hasPermission('gallery') && <li><button type="button" className={`nav-tab-btn ${activeTab === 'gallery' ? 'active' : ''}`} onClick={() => openTab('gallery')} aria-current={activeTab === 'gallery' ? 'page' : undefined}><ImageIcon /> <span>Gallery & Media</span></button></li>}
+                        {hasPermission('team') && <li><button type="button" className={`nav-tab-btn ${activeTab === 'team' ? 'active' : ''}`} onClick={() => openTab('team')} aria-current={activeTab === 'team' ? 'page' : undefined}><Users /> <span>Team & Top Board</span></button></li>}
+                        {hasPermission('announcements') && <li><button type="button" className={`nav-tab-btn ${activeTab === 'announcements' ? 'active' : ''}`} onClick={() => openTab('announcements')} aria-current={activeTab === 'announcements' ? 'page' : undefined}><Megaphone /> <span>Announcements</span></button></li>}
                     </ul>
-
-                    <div className="nav-section-title">Content Management</div>
-                    <ul>
-                        <li><a href="#" className={`nav-tab-btn ${activeTab === 'hero' ? 'active' : ''}`} onClick={() => setActiveTab('hero')}><Compass /> <span>Hero Section</span></a></li>
-                        <li><a href="#" className={`nav-tab-btn ${activeTab === 'about' ? 'active' : ''}`} onClick={() => setActiveTab('about')}><BookOpen /> <span>About Us</span></a></li>
-                        <li><a href="#" className={`nav-tab-btn ${activeTab === 'categories' ? 'active' : ''}`} onClick={() => setActiveTab('categories')}><Tags /> <span>Art Categories</span></a></li>
-                        <li><a href="#" className={`nav-tab-btn ${activeTab === 'events' ? 'active' : ''}`} onClick={() => setActiveTab('events')}><Calendar /> <span>Events</span></a></li>
-                        <li><a href="#" className={`nav-tab-btn ${activeTab === 'gallery' ? 'active' : ''}`} onClick={() => setActiveTab('gallery')}><ImageIcon /> <span>Gallery Curator</span></a></li>
-                        <li><a href="#" className={`nav-tab-btn ${activeTab === 'team' ? 'active' : ''}`} onClick={() => setActiveTab('team')}><Users /> <span>Team Directory</span></a></li>
-                        <li><a href="#" className={`nav-tab-btn ${activeTab === 'announcements' ? 'active' : ''}`} onClick={() => setActiveTab('announcements')}><Megaphone /> <span>Announcements</span></a></li>
+                    <ul className="nav-group" aria-label="Applications">
+                        {hasPermission('memberships') && <li><button type="button" className={`nav-tab-btn ${activeTab === 'memberships' ? 'active' : ''}`} onClick={() => openTab('memberships')} aria-current={activeTab === 'memberships' ? 'page' : undefined}><IdCard /> <span>Memberships</span> {pendingMembershipCount > 0 && <span className="badge">{pendingMembershipCount}</span>}</button></li>}
+                        {hasPermission('rsvps') && <li><button type="button" className={`nav-tab-btn ${activeTab === 'rsvps' ? 'active' : ''}`} onClick={() => openTab('rsvps')} aria-current={activeTab === 'rsvps' ? 'page' : undefined}><Calendar /> <span>Event RSVPs</span></button></li>}
+                        {hasPermission('contact') && <li><button type="button" className={`nav-tab-btn ${activeTab === 'contact' ? 'active' : ''}`} onClick={() => openTab('contact')} aria-current={activeTab === 'contact' ? 'page' : undefined}><Mail /> <span>Contact Inbox</span> {unreadMessagesCount > 0 && <span className="badge">{unreadMessagesCount}</span>}</button></li>}
                     </ul>
-
-                    <div className="nav-section-title">User & Communication</div>
-                    <ul>
-                        <li><a href="#" className={`nav-tab-btn ${activeTab === 'memberships' ? 'active' : ''}`} onClick={() => setActiveTab('memberships')}><IdCard /> <span>Memberships</span> {pendingMembershipCount > 0 && <span className="badge">{pendingMembershipCount}</span>}</a></li>
-                        <li><a href="#" className={`nav-tab-btn ${activeTab === 'contact' ? 'active' : ''}`} onClick={() => setActiveTab('contact')}><Mail /> <span>Contact Inbox</span> {unreadMessagesCount > 0 && <span className="badge badge-warning">{unreadMessagesCount}</span>}</a></li>
-                        <li><a href="#" className={`nav-tab-btn ${activeTab === 'users' ? 'active' : ''}`} onClick={() => setActiveTab('users')}><ShieldAlert /> <span>Users & Roles</span></a></li>
-                    </ul>
-
-                    <div className="nav-section-title">System Settings</div>
-                    <ul>
-                        <li><a href="#" className={`nav-tab-btn ${activeTab === 'settings' ? 'active' : ''}`} onClick={() => setActiveTab('settings')}><Sliders /> <span>Website Settings</span></a></li>
-                        <li><a href="#" className={`nav-tab-btn ${activeTab === 'logs' ? 'active' : ''}`} onClick={() => setActiveTab('logs')}><History /> <span>Activity Logs</span></a></li>
+                    <ul className="nav-group" aria-label="Administration">
+                        {hasPermission('users') && <li><button type="button" className={`nav-tab-btn ${activeTab === 'users' ? 'active' : ''}`} onClick={() => openTab('users')} aria-current={activeTab === 'users' ? 'page' : undefined}><ShieldAlert /> <span>Users & Roles</span></button></li>}
+                        {hasPermission('settings') && <li><button type="button" className={`nav-tab-btn ${activeTab === 'settings' ? 'active' : ''}`} onClick={() => openTab('settings')} aria-current={activeTab === 'settings' ? 'page' : undefined}><Sliders /> <span>Website Settings</span></button></li>}
+                        {hasPermission('logs') && <li><button type="button" className={`nav-tab-btn ${activeTab === 'logs' ? 'active' : ''}`} onClick={() => openTab('logs')} aria-current={activeTab === 'logs' ? 'page' : undefined}><History /> <span>Activity Logs</span></button></li>}
                     </ul>
                 </nav>
 
                 <div className="sidebar-footer">
-                    <a href="index.html" target="_blank" className="btn-secondary w-full text-center sidebar-view-site">
+                    <a href="/" target="_blank" rel="noreferrer" className="btn-secondary w-full text-center sidebar-view-site">
                         <ArrowRight className="rotate-45" /> View Website
                     </a>
                 </div>
             </aside>
+
+            {sideOpen && <button type="button" className="cms-menu-dismiss" aria-label="Close navigation" onClick={() => setSideOpen(false)} />}
 
             {/* MAIN CONTAINER */}
             <main className="admin-main">
                 {/* HEADER */}
                 <header className="admin-header glass-panel">
                     <div className="header-left">
-                        <button id="sidebar-toggle" className="header-action-btn"><LayoutDashboard /></button>
-                        <div className="search-bar">
-                            <Search />
-                            <input type="text" placeholder="Global search index (Events, Members...)" value={globalSearch} onChange={e => {
-                                setGlobalSearch(e.target.value);
-                                // Router
-                                if (e.target.value.toLowerCase().includes('event')) setActiveTab('events');
-                                else if (e.target.value.toLowerCase().includes('member')) setActiveTab('memberships');
-                                else if (e.target.value.toLowerCase().includes('gallery')) setActiveTab('gallery');
-                            }} />
-                        </div>
+                        <button id="sidebar-toggle" className="header-action-btn" type="button" aria-label="Toggle navigation" aria-controls="cms-navigation" aria-expanded={sideOpen} onClick={() => setSideOpen(!sideOpen)}><LayoutDashboard /></button>
+                        <span className="cms-header-label">SCU Art Circle</span>
                     </div>
-
                     <div className="header-right">
-                        {/* Theme switcher toggle */}
-                        <button className="header-action-btn" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')} title="Toggle Light/Dark">
-                            {theme === 'dark' ? <Moon /> : <Sun />}
-                        </button>
-
-                        {/* Real-time notification list alert */}
-                        <div className="relative cursor-pointer" onClick={markAllNotificationsRead}>
-                            <Bell className="text-muted hover:text-white" />
-                            {notifications.filter(n => !n.read).length > 0 && (
-                                <span className="absolute -top-1 -right-1 flex h-3 w-3"><span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-red-400 opacity-75"></span><span className="relative inline-flex rounded-full h-3 w-3 bg-red-500"></span></span>
-                            )}
-                        </div>
-
-                        {/* Role switcher simulation */}
-                        <div className="role-selector-wrapper">
-                            <label htmlFor="role-simulator"><Shield className="inline text-xs mr-1" /> Role Simulator:</label>
-                            <select id="role-simulator" className="role-select" value={activeUser.role} onChange={handleRoleSimulatorChange}>
-                                <option value="Super Admin">Super Admin</option>
-                                <option value="Admin">Admin</option>
-                                <option value="Editor">Editor</option>
-                                <option value="Event Manager">Event Manager</option>
-                                <option value="Gallery Manager">Gallery Manager</option>
-                            </select>
-                        </div>
+                        {hasPermission('notifications') && (
+                            <button type="button" className="header-action-btn" title="View unread notifications" aria-label="View unread notifications" onClick={() => openTab('dashboard')}>
+                                <Bell />
+                                {notifications.some(note => !note.read) && <span className="cms-notification-dot" />}
+                            </button>
+                        )}
 
                         {/* User info */}
                         <div className="user-dropdown">
@@ -1044,142 +811,52 @@ export default function AdminPortal() {
                             </button>
                         </div>
 
-                        <button onClick={handleLogout} className="header-action-btn text-danger ml-2" title="Log Out"><LogOut /></button>
+                        <button onClick={() => void runAction(logout)} className="header-action-btn text-danger ml-2" title="Log Out"><LogOut /></button>
                     </div>
                 </header>
 
-                <div className="admin-content">
+                <div className="admin-content" aria-busy={pending}>
+                    {dataError && <p className="cms-error" role="alert">Some Firebase data could not be loaded. Refresh the page to retry.</p>}
                     {/* ------------------------------------------------------
                         TAB PANES SWITCH ROUTER
                     ------------------------------------------------------ */}
 
-                    {/* TAB: DASHBOARD */}
                     {activeTab === 'dashboard' && (
                         <section className="tab-pane active">
-                            <div className="content-header">
-                                <div>
-                                    <h1>Dashboard Analytics</h1>
-                                    <p className="subtitle">Real-time counts, visitor traffic sources and membership growth.</p>
-                                </div>
-                                <div className="header-actions">
-                                    <button className="btn-primary" onClick={() => setModalEvent({ open: true, event: null })}><Plus /> Add Performance</button>
-                                </div>
-                            </div>
-
-                            {/* Stat cards row */}
+                            <div className="content-header"><div><h1>Dashboard</h1><p className="subtitle">Manage SCU Art Circle content and submissions.</p></div></div>
                             <div className="stats-grid">
-                                <div className="stat-card glass-panel">
-                                    <div className="stat-header">
-                                        <div className="stat-icon icon-primary"><Users /></div>
-                                        <span className="stat-trend trend-up"><ArrowUp className="inline w-3" /> 12%</span>
-                                    </div>
-                                    <h2>{memberships.filter(m => m.status === 'approved').length + 500}</h2>
-                                    <p>Total Approved Members</p>
-                                    <span className="stat-desc">Synchronized with Firestore</span>
-                                </div>
-                                <div className="stat-card glass-panel">
-                                    <div className="stat-header">
-                                        <div className="stat-icon icon-secondary"><Calendar /></div>
-                                        <span className="stat-trend trend-up"><Plus className="inline w-3" /> {events.filter(e => e.status === 'published').length} active</span>
-                                    </div>
-                                    <h2>{events.length}</h2>
-                                    <p>Performance Events</p>
-                                    <span className="stat-desc">Stage shows & workshops</span>
-                                </div>
-                                <div className="stat-card glass-panel">
-                                    <div className="stat-header">
-                                        <div className="stat-icon icon-success"><ImageIcon /></div>
-                                        <span className="stat-trend trend-up"><ArrowUp className="inline w-3" /> {gallery.length} items</span>
-                                    </div>
-                                    <h2>{gallery.length}</h2>
-                                    <p>Gallery Photos</p>
-                                    <span className="stat-desc">Media uploads library</span>
-                                </div>
-                                <div className="stat-card glass-panel">
-                                    <div className="stat-header">
-                                        <div className="stat-icon icon-info"><Bell /></div>
-                                        <span className="stat-trend text-warning">{notifications.filter(n => !n.read).length} unread</span>
-                                    </div>
-                                    <h2>{notifications.length}</h2>
-                                    <p>Alerts & Notifications</p>
-                                    <span className="stat-desc">Real-time system notices</span>
-                                </div>
+                                {[
+                                    ['events', 'Published events', events.filter(event => event.status === 'published').length, Calendar],
+                                    ['gallery', 'Gallery photos', galleryPhotos.length, ImageIcon],
+                                    ['team', 'Active team members', team.filter(member => member.active !== false).length, Users],
+                                    ['memberships', 'Pending applications', pendingMembershipCount, IdCard],
+                                    ['rsvps', 'Event registrations', rsvps.length, Calendar],
+                                    ['contact', 'Unread messages', unreadMessagesCount, Mail],
+                                    ['hero', 'Homepage hero', null, Compass],
+                                    ['announcements', 'Published notices', announcements.filter(notice => notice.status === 'published').length, Megaphone]
+                                ].map(([key, label, count, Icon]) => {
+                                    const tab = String(key);
+                                    const CardIcon = Icon as typeof Calendar;
+                                    return hasPermission(tab) && <button key={tab} className="stat-card glass-panel cms-stat-link" onClick={() => openTab(tab)}>
+                                        <CardIcon size={20} />
+                                        {typeof count === 'number' && <h2>{count}</h2>}
+                                        <span>{String(label)}</span>
+                                    </button>;
+                                })}
                             </div>
-
-                            {/* Analytics charts row */}
-                            <div className="dashboard-grid mt-6">
-                                <div className="dash-left glass-panel">
-                                    <div className="panel-header">
-                                        <h3>Monthly Visitors & Page Traffic</h3>
+                            {hasPermission('notifications') && (
+                                <div className="glass-panel p-6 mt-6">
+                                    <div className="panel-header"><h3>Recent notifications</h3>
+                                        <button className="btn-secondary" disabled={pending || !notifications.some(note => !note.read)} onClick={() => void runAction(markAllNotificationsRead)}>Mark all read</button>
                                     </div>
-                                    <div className="h-64 relative w-full mb-6">
-                                        <Line 
-                                            data={{
-                                                labels: ['Jun 1', 'Jun 8', 'Jun 15', 'Jun 22', 'Jun 29'],
-                                                datasets: [{
-                                                    label: 'Web Traffic Views',
-                                                    data: [1420, 2180, 1950, 2684, 3487],
-                                                    borderColor: '#D8B15C',
-                                                    backgroundColor: 'rgba(216, 177, 92, 0.15)',
-                                                    fill: true,
-                                                    tension: 0.4
-                                                }]
-                                            }}
-                                            options={{ responsive: true, maintainAspectRatio: false }}
-                                        />
-                                    </div>
-                                    <hr className="border-white/5 my-6" />
-                                    <div className="h-64 relative w-full">
-                                        <Bar 
-                                            data={{
-                                                labels: ['Music', 'Dance', 'Drama', 'Visual Arts', 'Literature'],
-                                                datasets: [{
-                                                    label: 'Registrations',
-                                                    data: [320, 180, 290, 140, 90],
-                                                    backgroundColor: 'rgba(0, 219, 222, 0.6)'
-                                                }, {
-                                                    label: 'Member Growth',
-                                                    data: [110, 85, 55, 95, 40],
-                                                    backgroundColor: 'rgba(155, 93, 229, 0.6)'
-                                                }]
-                                            }}
-                                            options={{ responsive: true, maintainAspectRatio: false }}
-                                        />
-                                    </div>
+                                    <ul className="cms-notification-list">
+                                        {[...notifications].sort((first, second) => String(second.time).localeCompare(String(first.time))).slice(0, 10).map(note => (
+                                            <li key={note.id}><span>{note.title}</span>{!note.read && <span className="badge">Unread</span>}</li>
+                                        ))}
+                                        {!notifications.length && <li>No notifications yet.</li>}
+                                    </ul>
                                 </div>
-
-                                <div className="dash-right flex flex-col gap-6">
-                                    {/* System stats */}
-                                    <div className="glass-panel p-6">
-                                        <h3>System Health & Storage</h3>
-                                        <ul className="system-status-list mt-4">
-                                            <li>
-                                                <span className="status-name"><CheckCircle2 className="inline text-success mr-2 w-4" /> Firestore DB</span>
-                                                <span className="status-value text-success">Healthy</span>
-                                            </li>
-                                            <li>
-                                                <span className="status-name"><AlertTriangle className="inline text-warning mr-2 w-4" /> Local Storage</span>
-                                                <span className="status-value text-warning">2.4% Space Used</span>
-                                            </li>
-                                            <li>
-                                                <span className="status-name"><Shield className="inline text-success mr-2 w-4" /> CSRF / XSS Security</span>
-                                                <span className="status-value text-success">Active</span>
-                                            </li>
-                                        </ul>
-                                    </div>
-
-                                    {/* Action Shortcuts */}
-                                    <div className="glass-panel p-6">
-                                        <h3>Quick Shortcuts</h3>
-                                        <div className="quick-actions-grid mt-4">
-                                            <button className="quick-action-btn" onClick={() => setModalEvent({ open: true, event: null })}><Calendar /><span>New Event</span></button>
-                                            <button className="quick-action-btn" onClick={() => setActiveTab('gallery')}><Upload /><span>Upload Media</span></button>
-                                            <button className="quick-action-btn" onClick={() => setModalTeam({ open: true, member: null })}><Plus /><span>Add Member</span></button>
-                                            <button className="quick-action-btn" onClick={() => setModalAnnouncement({ open: true, notice: null })}><Megaphone /><span>Post Notice</span></button>
-                                        </div>
-                                    </div>
-                                </div>
-                            </div>
+                            )}
                         </section>
                     )}
 
@@ -1197,7 +874,7 @@ export default function AdminPortal() {
                             </div>
 
                             <div className="glass-panel p-6">
-                                <form id="hero-form-react" onSubmit={handleHeroSave} className="admin-form">
+                                <form id="hero-form-react" onSubmit={event => { event.preventDefault(); void runAction(() => handleHeroSave(event)); }} className="admin-form">
                                     <div className="form-grid">
                                         <div className="form-group span-2">
                                             <label>Main Title Header</label>
@@ -1301,7 +978,7 @@ export default function AdminPortal() {
                             </div>
 
                             <div className="glass-panel p-6">
-                                <form id="about-form-react" onSubmit={handleAboutSave} className="admin-form">
+                                <form id="about-form-react" onSubmit={event => { event.preventDefault(); void runAction(() => handleAboutSave(event)); }} className="admin-form">
                                     <h3>Narrative Text</h3>
                                     <div className="form-grid">
                                         <div className="form-group">
@@ -1408,7 +1085,7 @@ export default function AdminPortal() {
                                             </tr>
                                         </thead>
                                         <tbody>
-                                            {categories.sort((a,b) => a.displayOrder - b.displayOrder).map(c => (
+                                            {[...categories].sort((a,b) => a.displayOrder - b.displayOrder).map(c => (
                                                 <tr key={c.id}>
                                                     <td><strong>{c.displayOrder}</strong></td>
                                                     <td><i className={`${c.icon} text-lg text-gold`} /></td>
@@ -1500,14 +1177,14 @@ export default function AdminPortal() {
                                                     <td><span className="text-xs text-muted"><i className="fas fa-location-dot mr-1" /> {e.venue}</span></td>
                                                     <td>
                                                         <label className="toggle-container">
-                                                            <input type="checkbox" checked={e.featured} onChange={() => toggleEventFeatured(e)} />
+                                                            <input type="checkbox" checked={!!e.featured} disabled={pending} onChange={() => void runAction(() => toggleEventFeatured(e))} />
                                                             <span className="toggle-slider"></span>
                                                         </label>
                                                     </td>
                                                     <td><span className={`member-badge ${e.status === 'published' ? 'badge-approved' : e.status === 'archived' ? 'badge-rejected' : 'badge-pending'}`}>{e.status.toUpperCase()}</span></td>
                                                     <td className="actions-cell">
                                                         <button className="action-btn-sm" onClick={() => setModalEvent({ open: true, event: e })} title="Edit"><Edit className="w-3 h-3" /></button>
-                                                        <button className="action-btn-sm" onClick={() => handleDuplicateEvent(e)} title="Duplicate"><Copy className="w-3 h-3" /></button>
+                                                        <button className="action-btn-sm" disabled={pending} onClick={() => void runAction(() => handleDuplicateEvent(e))} title="Duplicate"><Copy className="w-3 h-3" /></button>
                                                         <button className="action-btn-sm action-btn-danger" onClick={() => handleDeleteEvent(e.id, e.title)} title="Delete"><Trash2 className="w-3 h-3" /></button>
                                                     </td>
                                                 </tr>
@@ -1525,12 +1202,11 @@ export default function AdminPortal() {
                             <div className="content-header">
                                 <div>
                                     <h1>Gallery Curator & Media Library</h1>
-                                    <p className="subtitle">CURATOR: Drag/drop uploads, folder curations, canvas resizing, aspect ratios aspect, and featured grid stars.</p>
+                                    <p className="subtitle">Upload photos and add them to the gallery to publish them on the website.</p>
                                 </div>
                                 <div className="header-actions">
-                                    <button className="btn-secondary mr-2" onClick={handleCreateFolder}><FolderPlus className="w-4 h-4 mr-1" /> New Folder</button>
-                                    <button className="btn-primary" onClick={() => document.getElementById('media-upload-react')?.click()}><Upload className="w-4 h-4 mr-1" /> Bulk Upload</button>
-                                    <input type="file" id="media-upload-react" multiple accept="image/*,video/*" className="hidden" onChange={handleFileUpload} />
+                                    <button className="btn-primary" disabled={pending} onClick={() => document.getElementById('media-upload-react')?.click()}><Upload className="w-4 h-4 mr-1" /> Upload media</button>
+                                    <input type="file" id="media-upload-react" multiple accept="image/jpeg,image/png,image/webp,image/gif,image/avif,video/mp4,video/webm,video/quicktime" className="hidden" onChange={handleFileUpload} />
                                 </div>
                             </div>
 
@@ -1552,25 +1228,28 @@ export default function AdminPortal() {
                                         <button className={`filter-tab-btn ${galleryFilter === 'all' ? 'active' : ''}`} onClick={() => setGalleryFilter('all')}>All Curated</button>
                                         <button className={`filter-tab-btn ${galleryFilter === 'music' ? 'active' : ''}`} onClick={() => setGalleryFilter('music')}>Music</button>
                                         <button className={`filter-tab-btn ${galleryFilter === 'dance' ? 'active' : ''}`} onClick={() => setGalleryFilter('dance')}>Dance</button>
-                                        <button className={`filter-tab-btn ${galleryFilter === 'featured' ? 'active' : ''}`} onClick={() => setGalleryFilter('featured')}>Curated Star</button>
                                     </div>
                                 </div>
                             </div>
 
                             {/* Media Grid Library */}
                             <div className="glass-panel p-6">
-                                <h3>Storage Library files ({currentFolder})</h3>
+                                <h3>Media library</h3>
                                 <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-4 mt-4">
                                     {filesList.filter(f => f.folder === currentFolder && f.name.toLowerCase().includes(fileSearch.toLowerCase())).map(f => (
-                                        <div key={f.id} className="relative group rounded-lg overflow-hidden border border-white/5 bg-black/40 aspect-square flex flex-col justify-between p-2">
+                                        <div key={f.id} className="relative group rounded-lg overflow-hidden border border-white/5 bg-black/40 flex flex-col justify-between p-2">
                                             {f.type === 'image' ? (
-                                                <img src={f.url} alt="img" className="w-full h-24 object-cover rounded" />
+                                                <img src={f.url} alt={f.name} className="w-full h-24 object-cover rounded" />
                                             ) : (
                                                 <div className="w-full h-24 bg-gold-tint border border-gold/10 flex items-center justify-center rounded"><ImageIcon className="text-gold w-8 h-8" /></div>
                                             )}
                                             <div className="mt-2 text-xs truncate font-medium text-white/80">{f.name}</div>
                                             <div className="text-[10px] text-muted">{(f.size/1024).toFixed(0)} KB</div>
-                                            <button className="absolute top-2 right-2 hidden group-hover:flex bg-red-500 text-white rounded p-1" onClick={() => handleFileDelete(f.id, f.name)}><Trash2 className="w-3 h-3" /></button>
+                                            <div className="cms-media-actions">
+                                                {f.type === 'image' && !gallery.some(item => item.src === f.url) &&
+                                                    <button className="btn-secondary" disabled={pending} onClick={() => void runAction(() => addPhotoToGallery(f))}>Add to gallery</button>}
+                                                <button className="action-btn-sm action-btn-danger" aria-label={'Delete ' + f.name} onClick={() => handleFileDelete(f.id, f.name)}><Trash2 className="w-3 h-3" /></button>
+                                            </div>
                                         </div>
                                     ))}
                                     {filesList.filter(f => f.folder === currentFolder).length === 0 && (
@@ -1583,26 +1262,25 @@ export default function AdminPortal() {
 
                             {/* Curated gallery nodes */}
                             <div className="glass-panel p-6">
-                                <h3> Curated Homepage Gallery masonry Nodes</h3>
+                                <h3>Gallery photos</h3>
+                                {!galleryPhotos.length && <p className="subtitle">Add a photo from the media library to get started.</p>}
                                 <div className="gallery-curator-grid mt-4">
                                     {gallery.filter(item => {
                                         const matchText = item.title.toLowerCase().includes(fileSearch.toLowerCase()) || (item.desc && item.desc.toLowerCase().includes(fileSearch.toLowerCase()));
                                         let matchFilter = true;
-                                        if (galleryFilter === 'featured') matchFilter = item.featured === true;
-                                        else if (galleryFilter !== 'all') matchFilter = item.category === galleryFilter;
+                                        if (galleryFilter !== 'all') matchFilter = item.category === galleryFilter;
                                         return matchText && matchFilter;
                                     }).map(item => (
                                         <div key={item.id} className="gallery-card-admin relative group rounded-lg overflow-hidden border border-white/5 aspect-square">
                                             {isVideoFile(item.src) ? (
                                                 <video src={item.src} muted className="w-full h-full object-cover" />
                                             ) : (
-                                                <img src={item.src} alt="img" className="w-full h-full object-cover" />
+                                                <img src={item.src} alt={item.title} className="w-full h-full object-cover" />
                                             )}
-                                            {item.featured && <div className="gallery-star-indicator"><i className="fas fa-star text-gold text-xs" /></div>}
-                                            <div className="gallery-card-admin-overlay flex flex-col justify-end p-3 absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-transparent opacity-0 group-hover:opacity-100 transition-all duration-300">
+                                            <div className="gallery-card-admin-overlay flex flex-col justify-end p-3 absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-transparent opacity-100">
                                                 <div className="gallery-card-cat text-gold text-[10px] font-bold uppercase">{item.category}</div>
                                                 <div className="gallery-card-title text-sm font-semibold">{item.title}</div>
-                                                <div className="gallery-card-actions flex justify-between items-center mt-2">
+                                                <div className="gallery-card-actions flex flex-wrap justify-between items-center mt-2">
                                                     <button className="action-btn-sm" onClick={() => setModalGallery({ open: true, item })}><Edit className="w-3 h-3" /></button>
                                                     <button className="action-btn-sm action-btn-danger" onClick={() => handleDeleteGalleryItem(item.id)}><Trash2 className="w-3 h-3" /></button>
                                                 </div>
@@ -1620,7 +1298,7 @@ export default function AdminPortal() {
                             <div className="content-header">
                                 <div>
                                     <h1>Team & Committee Directory</h1>
-                                    <p className="subtitle">Establish position orders, upload photographs manifestos, and toggle status checks.</p>
+                                    <p className="subtitle">Set team positions and visibility. The homepage lists all active board members in display order.</p>
                                 </div>
                                 <div className="header-actions">
                                     <button className="btn-primary" onClick={() => setModalTeam({ open: true, member: null })}><Plus /> Add Member</button>
@@ -1642,19 +1320,19 @@ export default function AdminPortal() {
                                             </tr>
                                         </thead>
                                         <tbody>
-                                            {team.sort((a,b) => a.displayOrder - b.displayOrder).map((m, index) => (
+                                            {[...team].sort((a,b) => a.displayOrder - b.displayOrder).map((m, index) => (
                                                 <tr key={m.id}>
                                                     <td>
                                                         <div className="actions-cell">
-                                                            <button className="action-btn-sm" onClick={() => moveTeamOrder(m, -1)} disabled={index === 0}><ArrowUp className="w-3 h-3" /></button>
-                                                            <button className="action-btn-sm" onClick={() => moveTeamOrder(m, 1)} disabled={index === team.length - 1}><ArrowDown className="w-3 h-3" /></button>
+                                                            <button className="action-btn-sm" onClick={() => void runAction(() => moveTeamOrder(m, -1))} disabled={pending || index === 0}><ArrowUp className="w-3 h-3" /></button>
+                                                            <button className="action-btn-sm" onClick={() => void runAction(() => moveTeamOrder(m, 1))} disabled={pending || index === team.length - 1}><ArrowDown className="w-3 h-3" /></button>
                                                         </div>
                                                     </td>
                                                     <td><img src={m.image} alt="Avatar" className="table-avatar" /></td>
                                                     <td><strong>{m.name}</strong></td>
                                                     <td><span className="member-badge badge-approved text-[10px]">{m.role}</span></td>
                                                     <td><span className="text-xs text-muted font-medium">{m.email} <br />{m.phone || 'N/A'}</span></td>
-                                                    <td><span className={`member-badge ${m.active ? 'badge-approved' : 'badge-rejected'}`}>{m.active ? 'ACTIVE' : 'INACTIVE'}</span></td>
+                                                    <td><span className={`member-badge ${m.active !== false ? 'badge-approved' : 'badge-rejected'}`}>{m.active !== false ? 'ACTIVE' : 'INACTIVE'}</span></td>
                                                     <td className="actions-cell">
                                                         <button className="action-btn-sm" onClick={() => setModalTeam({ open: true, member: m })}><Edit className="w-3 h-3" /></button>
                                                         <button className="action-btn-sm action-btn-danger" onClick={() => handleDeleteTeamMember(m.id, m.name)}><Trash2 className="w-3 h-3" /></button>
@@ -1783,15 +1461,35 @@ export default function AdminPortal() {
                                                 return matchText && matchCat && matchStatus;
                                             }).map(m => (
                                                 <tr key={m.id}>
-                                                    <td><code>{m.submittedAt?.split('T')[0] || '2026-07-02'}</code></td>
+                                                    <td><code>{m.submittedAt?.split('T')[0] || '—'}</code></td>
                                                     <td><strong>{m.name}</strong></td>
                                                     <td><span className="text-xs font-semibold">{m.email} <br /><span className="text-[10px] text-muted">{m.phone}</span></span></td>
                                                     <td><span className="text-gold text-xs font-bold uppercase">{m.artCategory}</span></td>
-                                                    <td><code>{m.year || '2026'}</code></td>
+                                                    <td><code>{m.year || '—'}</code></td>
                                                     <td><span className={`member-badge ${m.status === 'approved' ? 'badge-approved' : m.status === 'rejected' ? 'badge-rejected' : 'badge-pending'}`}>{m.status.toUpperCase()}</span></td>
                                                     <td><button className="action-btn-sm text-gold border-gold/30 w-auto px-3 py-1 flex items-center gap-1 font-semibold text-xs" onClick={() => setModalMembership({ open: true, applicant: m })}><Eye className="w-3 h-3" /> Review</button></td>
                                                 </tr>
                                             ))}
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </div>
+                        </section>
+                    )}
+
+                    {activeTab === 'rsvps' && (
+                        <section className="tab-pane active">
+                            <div className="content-header"><div><h1>Event RSVPs</h1><p className="subtitle">Review registrations submitted through the public website.</p></div></div>
+                            <div className="glass-panel p-6">
+                                <div className="table-wrapper">
+                                    <table className="admin-table">
+                                        <thead><tr><th>Event</th><th>Name</th><th>Email</th><th>Registered</th></tr></thead>
+                                        <tbody>
+                                            {[...rsvps].sort((first, second) => String(second.submittedAt).localeCompare(String(first.submittedAt))).map(rsvp => (
+                                                <tr key={rsvp.id}><td>{rsvp.eventTitle || events.find(event => event.id === rsvp.eventId)?.title || rsvp.eventId}</td>
+                                                    <td>{rsvp.name}</td><td>{rsvp.email}</td><td>{rsvp.submittedAt?.split('T')[0] || '—'}</td></tr>
+                                            ))}
+                                            {!rsvps.length && <tr><td colSpan={4}>No event registrations yet.</td></tr>}
                                         </tbody>
                                     </table>
                                 </div>
@@ -1805,7 +1503,7 @@ export default function AdminPortal() {
                             <div className="content-header">
                                 <div>
                                     <h1>Contact Form Feedbacks Inbox</h1>
-                                    <p className="subtitle">Read feedback queries, manage read/unread tags, and reply directly.</p>
+                                    <p className="subtitle">Review messages, mark them as read, and open email drafts to reply.</p>
                                 </div>
                             </div>
 
@@ -1819,11 +1517,11 @@ export default function AdminPortal() {
                                         {contactMessages.filter(c => c.name.toLowerCase().includes(contactSearch.toLowerCase()) || c.message.toLowerCase().includes(contactSearch.toLowerCase())).map(c => (
                                             <li key={c.id} className={`message-list-item ${selectedContactId === c.id ? 'active' : ''} ${!c.read ? 'unread' : ''}`} onClick={() => {
                                                 setSelectedContactId(c.id);
-                                                if (!c.read) updateDocument('contactMessages', c.id, { read: true });
+                                                if (!c.read) void runAction(() => updateDocument('contactMessages', c.id, { read: true }));
                                             }}>
                                                 <div className="message-list-item-header">
                                                     <span className="msg-sender font-semibold text-white/95">{c.name}</span>
-                                                    <span className="msg-time">{c.submittedAt?.split('T')[0] || '2026-07-02'}</span>
+                                                    <span className="msg-time">{c.submittedAt?.split('T')[0] || '—'}</span>
                                                 </div>
                                                 <div className="msg-subject font-medium text-gold text-xs">Website Inquiry Query</div>
                                                 <div className="msg-body-preview text-xs text-muted truncate">{c.message}</div>
@@ -1855,616 +1553,604 @@ export default function AdminPortal() {
                                                     </div>
                                                     <div className="msg-view-body flex-grow text-white/80 leading-relaxed text-sm py-4 whitespace-pre-wrap">{msg.message}</div>
                                                     <div className="msg-view-footer border-t border-white/5 pt-4 flex justify-between">
-                                                        <button className="btn-secondary text-sm" onClick={async () => {
-                                                            await updateDocument('contactMessages', msg.id, { read: false });
-                                                            setSelectedContactId(null);
-                                                            triggerToast('Message marked as unread.', 'info');
-                                                        }}><Mail className="w-4 h-4 mr-1 inline" /> Mark Unread</button>
-                                                        <button className="btn-primary text-sm" onClick={() => setModalReply({ open: true, msg })}><ArrowRight className="w-4 h-4 mr-1 inline" /> Reply Message</button>
+                                                        <button className="btn-secondary text-sm" onClick={() => void runAction(async () => {
+                                                                await updateDocument('contactMessages', msg.id, { read: false });
+                                                                setSelectedContactId(null);
+                                                                triggerToast('Message marked as unread.', 'info');
+                                                            })}><Mail className="w-4 h-4 mr-1 inline" /> Mark Unread</button>
+                                                            <button className="btn-primary text-sm" onClick={() => setModalReply({ open: true, msg })}><ArrowRight className="w-4 h-4 mr-1 inline" /> Reply by email</button>
+                                                        </div>
                                                     </div>
-                                                </div>
-                                            );
-                                        })()
-                                    ) : (
-                                        <div className="no-message-selected flex flex-col items-center justify-center h-full text-muted gap-2">
-                                            <Mail className="w-12 h-12" />
-                                            <p className="text-sm">Select a contact message from inbox pane to review details.</p>
+                                                );
+                                            })()
+                                        ) : (
+                                            <div className="no-message-selected flex flex-col items-center justify-center h-full text-muted gap-2">
+                                                <Mail className="w-12 h-12" />
+                                                <p className="text-sm">Select a contact message from inbox pane to review details.</p>
+                                            </div>
+                                        )}
+                                    </div>
+                                </div>
+                            </section>
+                        )}
+
+                        {/* TAB: USERS & ROLES */}
+                        {activeTab === 'users' && (
+                            <section className="tab-pane active">
+                                <div className="content-header">
+                                    <div>
+                                        <h1>System Users & Admin Roles Matrix</h1>
+                                        <p className="subtitle">Create administrative accounts and revoke access when someone leaves the team.</p>
+                                    </div>
+                                    <div className="header-actions">
+                                        <button className="btn-primary" onClick={() => setModalUser({ open: true })}><Plus /> Add Account</button>
+                                    </div>
+                                </div>
+
+                                <div className="dashboard-grid">
+                                    <div className="glass-panel p-6 span-2">
+                                        <h3>CMS Administrators</h3>
+                                        <div className="table-wrapper mt-4">
+                                            <table className="admin-table">
+                                                <thead>
+                                                    <tr>
+                                                        <th>Photo</th>
+                                                        <th>Username</th>
+                                                        <th>Full Name</th>
+                                                        <th>Email Address</th>
+                                                        <th>Assigned Role</th>
+                                                        <th>Action</th>
+                                                    </tr>
+                                                </thead>
+                                                <tbody>
+                                                    {usersList.map(u => (
+                                                        <tr key={u.id}>
+                                                            <td><img src={u.avatar} alt="img" className="table-avatar" /></td>
+                                                            <td><code>{u.username}</code></td>
+                                                            <td><strong>{u.name}</strong></td>
+                                                            <td><span className="text-xs font-semibold">{u.email}</span></td>
+                                                            <td><span className="member-badge badge-approved text-[10px]">{u.role}</span></td>
+                                                            <td>
+                                                                {u.role !== 'Super Admin' && u.id !== activeUser.uid ? (
+                                                                    <button className="action-btn-sm action-btn-danger" onClick={async () => {
+                                                                        setModalConfirm({
+                                                                            open: true,
+                                                                            title: 'Revoke admin access',
+                                                                            message: `Revoke admin access for "${u.username}"?`,
+                                                                            onConfirm: async () => {
+                                                                                await removeAdmin(u.id);
+                                                                                triggerToast('Administrator access revoked.', 'success');
+                                                                            }
+                                                                        });
+                                                                    }}><Trash2 className="w-3 h-3" /></button>
+                                                                ) : <span className="text-xs text-muted">Protected</span>}
+                                                            </td>
+                                                        </tr>
+                                                    ))}
+                                                </tbody>
+                                            </table>
                                         </div>
-                                    )}
-                                </div>
-                            </div>
-                        </section>
-                    )}
+                                    </div>
 
-                    {/* TAB: USERS & ROLES */}
-                    {activeTab === 'users' && (
-                        <section className="tab-pane active">
-                            <div className="content-header">
-                                <div>
-                                    <h1>System Users & Admin Roles Matrix</h1>
-                                    <p className="subtitle">Review permission profiles, create administration accounts, and edit credentials.</p>
+                                    <div className="glass-panel p-6 flex flex-col gap-4">
+                                        <h3>Roles Permission Breakdown</h3>
+                                        <div className="permissions-matrix space-y-4">
+                                            <div className="matrix-item bg-white/3 p-3 rounded-lg border border-white/5">
+                                                <strong className="text-gold text-xs uppercase block mb-1">Super Admin</strong>
+                                                <p className="text-[11px] text-muted">Full write / edit / delete and recovery permissions across every system settings, backup channels, and account creators.</p>
+                                            </div>
+                                            <div className="matrix-item bg-white/3 p-3 rounded-lg border border-white/5">
+                                                <strong className="text-gold text-xs uppercase block mb-1">Admin</strong>
+                                                <p className="text-[11px] text-muted">Authorized to update landing page segments, categories, events. Restricted from database clears or role creators.</p>
+                                            </div>
+                                            <div className="matrix-item bg-white/3 p-3 rounded-lg border border-white/5">
+                                                <strong className="text-gold text-xs uppercase block mb-1">Editor</strong>
+                                                <p className="text-[11px] text-muted">Edit static components (Hero, About details) and Announcements. Cannot review contact feedback forms or registries.</p>
+                                            </div>
+                                        </div>
+                                    </div>
                                 </div>
-                                <div className="header-actions">
-                                    <button className="btn-primary" onClick={() => setModalUser({ open: true })}><Plus /> Add Account</button>
-                                </div>
-                            </div>
+                            </section>
+                        )}
 
-                            <div className="dashboard-grid">
-                                <div className="glass-panel p-6 span-2">
-                                    <h3>CMS Administrators</h3>
-                                    <div className="table-wrapper mt-4">
+                        {/* TAB: WEBSITE SETTINGS */}
+                        {activeTab === 'settings' && (
+                            <section className="tab-pane active">
+                                <div className="content-header">
+                                    <div>
+                                        <h1>Website settings & Backups</h1>
+                                        <p className="subtitle">Configure meta tags, analytics, SEO variables, and export backup files.</p>
+                                    </div>
+                                    <div className="header-actions">
+                                        <button type="submit" form="settings-form-react" className="btn-primary"><Check className="w-4 h-4" /> Save Configuration</button>
+                                    </div>
+                                </div>
+
+                                <div className="dashboard-grid">
+                                    <div className="glass-panel p-6">
+                                        <h3>Global Configurations</h3>
+                                        <form id="settings-form-react" onSubmit={event => { event.preventDefault(); void runAction(() => handleSettingsSave(event)); }} className="admin-form mt-4">
+                                            <div className="form-group">
+                                                <label>Website Name</label>
+                                                <input type="text" id="settings-site-name" defaultValue={settings.websiteName} required />
+                                            </div>
+                                            <div className="form-group">
+                                                <label>Brand Logo URL</label>
+                                                <input type="text" id="settings-logo-url" defaultValue={settings.logo} required />
+                                            </div>
+                                            <div className="form-group">
+                                                <label>Favicon Link icon</label>
+                                                <input type="text" id="settings-favicon" defaultValue={settings.favicon} />
+                                            </div>
+                                            <div className="form-group">
+                                                <label>Footer copyright text</label>
+                                                <input type="text" id="settings-footer-text" defaultValue={settings.footerText} />
+                                            </div>
+                                            <div className="form-grid mt-4">
+                                                <div className="form-group">
+                                                    <label>SEO Title Meta</label>
+                                                    <input type="text" id="settings-seo-title" defaultValue={settings.seoTitle} />
+                                                </div>
+                                                <div className="form-group">
+                                                    <label>SEO Keywords Meta</label>
+                                                    <input type="text" id="settings-seo-keywords" defaultValue={settings.metaKeywords} />
+                                                </div>
+                                            </div>
+                                            <div className="form-group mt-2">
+                                                <label>SEO Description summary</label>
+                                                <textarea id="settings-seo-desc" defaultValue={settings.seoDescription} rows={2}></textarea>
+                                            </div>
+                                            <div className="form-group">
+                                                <label>Open Graph Image Url</label>
+                                                <input type="text" id="settings-og-img" defaultValue={settings.openGraphImage} />
+                                            </div>
+                                            <div className="form-group">
+                                                <label>Analytics tracking Code</label>
+                                                <input type="text" id="settings-analytics" defaultValue={settings.analyticsCode} />
+                                            </div>
+                                            <div className="form-group">
+                                                <label>Google Maps Integration Link</label>
+                                                <input type="text" id="settings-maps" defaultValue={settings.googleMaps} />
+                                            </div>
+                                            <div className="form-grid mt-2">
+                                                <div className="form-group">
+                                                    <label>Email Address</label>
+                                                    <input type="text" id="settings-email" defaultValue={settings.email} />
+                                                </div>
+                                                <div className="form-group">
+                                                    <label>Phone Contact</label>
+                                                    <input type="text" id="settings-phone" defaultValue={settings.phone} />
+                                                </div>
+                                                <div className="form-group">
+                                                    <label>Address Location</label>
+                                                    <input type="text" id="settings-address" defaultValue={settings.address} />
+                                                </div>
+                                            </div>
+                                            <div className="form-grid mt-2">
+                                                <div className="form-group">
+                                                    <label>Facebook Link</label>
+                                                    <input type="text" id="settings-facebook" defaultValue={settings.facebook} />
+                                                </div>
+                                                <div className="form-group">
+                                                    <label>Instagram Link</label>
+                                                    <input type="text" id="settings-instagram" defaultValue={settings.instagram} />
+                                                </div>
+                                                <div className="form-group">
+                                                    <label>TikTok Link</label>
+                                                    <input type="text" id="settings-tiktok" defaultValue={settings.tiktok} />
+                                                </div>
+                                            </div>
+                                            <div className="form-group mt-4">
+                                                <label className="toggle-container">
+                                                    <input type="checkbox" id="settings-maintenance" defaultChecked={settings.maintenanceMode} />
+                                                    <span className="toggle-slider"></span>
+                                                    Enable Maintenance mode lockout
+                                                </label>
+                                            </div>
+                                        </form>
+                                    </div>
+
+                                    <div className="glass-panel p-6 flex flex-col justify-between h-96">
+                                        <div>
+                                            <h3>System Backup Operations</h3>
+                                            <p className="text-xs text-muted mt-2 leading-relaxed">Export or restore website content, including gallery entries and board profiles. Account records, applications, inbox messages and binary media are outside this export.</p>
+                                        </div>
+                                        <div className="space-y-4">
+                                            <button className="btn-secondary w-full" onClick={() => void runAction(handleBackupExport)}><Download className="w-4 h-4 mr-2 inline" /> Export JSON DB Backup</button>
+                                            <button className="btn-secondary w-full" onClick={() => document.getElementById('backup-import-react')?.click()}><Upload className="w-4 h-4 mr-2 inline" /> Restore Backup File</button>
+                                            <input type="file" id="backup-import-react" accept=".json" className="hidden" onChange={handleBackupImport} />
+                                            <hr className="border-white/5" />
+                                        </div>
+                                    </div>
+                                </div>
+                            </section>
+                        )}
+
+                        {/* TAB: ACTIVITY LOGS */}
+                        {activeTab === 'logs' && (
+                            <section className="tab-pane active">
+                                <div className="content-header">
+                                    <div>
+                                        <h1>System Audit Activity Logs</h1>
+                                        <p className="subtitle">Review log histories, login audits, and content updates streams.</p>
+                                    </div>
+                                    <div className="header-actions">
+                                        {activeUser.role === 'Super Admin' && <button className="btn-secondary btn-danger" onClick={() => {
+                                            setModalConfirm({
+                                                open: true,
+                                                title: 'Clear Audit Logs',
+                                                message: 'Are you sure you want to permanently clear all CMS activity log histories?',
+                                                onConfirm: async () => {
+                                                    await clearAllActivityLogs(activityLogs);
+                                                    triggerToast('Audit histories cleared.', 'success');
+                                                }
+                                            });
+                                        }}><Trash2 className="w-4 h-4 mr-1 inline" /> Clear Logs</button>}
+                                    </div>
+                                </div>
+
+                                <div className="glass-panel p-6">
+                                    <div className="mb-4 relative">
+                                        <Search className="absolute left-3 top-2.5 text-muted w-4" />
+                                        <input type="text" placeholder="Search logs by action, administrator name..." value={logsSearch} onChange={e => setLogsSearch(e.target.value)} className="pl-10" />
+                                    </div>
+                                    <div className="table-wrapper">
                                         <table className="admin-table">
                                             <thead>
                                                 <tr>
-                                                    <th>Photo</th>
-                                                    <th>Username</th>
-                                                    <th>Full Name</th>
-                                                    <th>Email Address</th>
+                                                    <th>Timestamp</th>
+                                                    <th>Administrator Name</th>
                                                     <th>Assigned Role</th>
-                                                    <th>Action</th>
+                                                    <th>Action Action</th>
                                                 </tr>
                                             </thead>
                                             <tbody>
-                                                {usersList.map(u => (
-                                                    <tr key={u.id}>
-                                                        <td><img src={u.avatar} alt="img" className="table-avatar" /></td>
-                                                        <td><code>{u.username}</code></td>
-                                                        <td><strong>{u.name}</strong></td>
-                                                        <td><span className="text-xs font-semibold">{u.email}</span></td>
-                                                        <td><span className="member-badge badge-approved text-[10px]">{u.role}</span></td>
-                                                        <td>
-                                                            {u.username !== 'superadmin' ? (
-                                                                <button className="action-btn-sm action-btn-danger" onClick={async () => {
-                                                                    setModalConfirm({
-                                                                        open: true,
-                                                                        title: 'Delete Admin user',
-                                                                        message: `Are you sure you want to delete admin login "${u.username}"?`,
-                                                                        onConfirm: async () => {
-                                                                            await deleteDocument('users', u.id);
-                                                                            triggerToast('Administrator account removed.', 'success');
-                                                                        }
-                                                                    });
-                                                                }}><Trash2 className="w-3 h-3" /></button>
-                                                            ) : <span className="text-xs text-muted">Protected</span>}
-                                                        </td>
+                                                {activityLogs.filter(l => l.user.toLowerCase().includes(logsSearch.toLowerCase()) || l.action.toLowerCase().includes(logsSearch.toLowerCase())).map(l => (
+                                                    <tr key={l.id}>
+                                                        <td><code>{l.time}</code></td>
+                                                        <td><strong>{l.user}</strong></td>
+                                                        <td><span className="member-badge badge-approved text-[10px]">{l.role}</span></td>
+                                                        <td>{l.action}</td>
                                                     </tr>
                                                 ))}
                                             </tbody>
                                         </table>
                                     </div>
                                 </div>
-
-                                <div className="glass-panel p-6 flex flex-col gap-4">
-                                    <h3>Roles Permission Breakdown</h3>
-                                    <div className="permissions-matrix space-y-4">
-                                        <div className="matrix-item bg-white/3 p-3 rounded-lg border border-white/5">
-                                            <strong className="text-gold text-xs uppercase block mb-1">Super Admin</strong>
-                                            <p className="text-[11px] text-muted">Full write / edit / delete and recovery permissions across every system settings, backup channels, and account creators.</p>
-                                        </div>
-                                        <div className="matrix-item bg-white/3 p-3 rounded-lg border border-white/5">
-                                            <strong className="text-gold text-xs uppercase block mb-1">Admin</strong>
-                                            <p className="text-[11px] text-muted">Authorized to update landing page segments, categories, events. Restricted from database clears or role creators.</p>
-                                        </div>
-                                        <div className="matrix-item bg-white/3 p-3 rounded-lg border border-white/5">
-                                            <strong className="text-gold text-xs uppercase block mb-1">Editor</strong>
-                                            <p className="text-[11px] text-muted">Edit static components (Hero, About details) and Announcements. Cannot review contact feedback forms or registries.</p>
-                                        </div>
-                                    </div>
-                                </div>
-                            </div>
-                        </section>
-                    )}
-
-                    {/* TAB: WEBSITE SETTINGS */}
-                    {activeTab === 'settings' && (
-                        <section className="tab-pane active">
-                            <div className="content-header">
-                                <div>
-                                    <h1>Website settings & Backups</h1>
-                                    <p className="subtitle">Configure meta tags, analytics, SEO variables, and export backup files.</p>
-                                </div>
-                                <div className="header-actions">
-                                    <button type="submit" form="settings-form-react" className="btn-primary"><Check className="w-4 h-4" /> Save Configuration</button>
-                                </div>
-                            </div>
-
-                            <div className="dashboard-grid">
-                                <div className="glass-panel p-6">
-                                    <h3>Global Configurations</h3>
-                                    <form id="settings-form-react" onSubmit={handleSettingsSave} className="admin-form mt-4">
-                                        <div className="form-group">
-                                            <label>Website Name</label>
-                                            <input type="text" id="settings-site-name" defaultValue={settings.websiteName} required />
-                                        </div>
-                                        <div className="form-group">
-                                            <label>Brand Logo URL</label>
-                                            <input type="text" id="settings-logo-url" defaultValue={settings.logo} required />
-                                        </div>
-                                        <div className="form-group">
-                                            <label>Favicon Link icon</label>
-                                            <input type="text" id="settings-favicon" defaultValue={settings.favicon} />
-                                        </div>
-                                        <div className="form-group">
-                                            <label>Footer copyright text</label>
-                                            <input type="text" id="settings-footer-text" defaultValue={settings.footerText} />
-                                        </div>
-                                        <div className="form-grid mt-4">
-                                            <div className="form-group">
-                                                <label>SEO Title Meta</label>
-                                                <input type="text" id="settings-seo-title" defaultValue={settings.seoTitle} />
-                                            </div>
-                                            <div className="form-group">
-                                                <label>SEO Keywords Meta</label>
-                                                <input type="text" id="settings-seo-keywords" defaultValue={settings.metaKeywords} />
-                                            </div>
-                                        </div>
-                                        <div className="form-group mt-2">
-                                            <label>SEO Description summary</label>
-                                            <textarea id="settings-seo-desc" defaultValue={settings.seoDescription} rows={2}></textarea>
-                                        </div>
-                                        <div className="form-group">
-                                            <label>Open Graph Image Url</label>
-                                            <input type="text" id="settings-og-img" defaultValue={settings.openGraphImage} />
-                                        </div>
-                                        <div className="form-group">
-                                            <label>Analytics tracking Code</label>
-                                            <input type="text" id="settings-analytics" defaultValue={settings.analyticsCode} />
-                                        </div>
-                                        <div className="form-group">
-                                            <label>Google Maps Integration Link</label>
-                                            <input type="text" id="settings-maps" defaultValue={settings.googleMaps} />
-                                        </div>
-                                        <div className="form-grid mt-2">
-                                            <div className="form-group">
-                                                <label>Email Address</label>
-                                                <input type="text" id="settings-email" defaultValue={settings.email} />
-                                            </div>
-                                            <div className="form-group">
-                                                <label>Phone Contact</label>
-                                                <input type="text" id="settings-phone" defaultValue={settings.phone} />
-                                            </div>
-                                            <div className="form-group">
-                                                <label>Address Location</label>
-                                                <input type="text" id="settings-address" defaultValue={settings.address} />
-                                            </div>
-                                        </div>
-                                        <div className="form-grid mt-2">
-                                            <div className="form-group">
-                                                <label>Facebook Link</label>
-                                                <input type="text" id="settings-facebook" defaultValue={settings.facebook} />
-                                            </div>
-                                            <div className="form-group">
-                                                <label>Instagram Link</label>
-                                                <input type="text" id="settings-instagram" defaultValue={settings.instagram} />
-                                            </div>
-                                            <div className="form-group">
-                                                <label>TikTok Link</label>
-                                                <input type="text" id="settings-tiktok" defaultValue={settings.tiktok} />
-                                            </div>
-                                        </div>
-                                        <div className="form-group mt-4">
-                                            <label className="toggle-container">
-                                                <input type="checkbox" id="settings-maintenance" defaultChecked={settings.maintenanceMode} />
-                                                <span className="toggle-slider"></span>
-                                                Enable Maintenance mode lockout
-                                            </label>
-                                        </div>
-                                    </form>
-                                </div>
-
-                                <div className="glass-panel p-6 flex flex-col justify-between h-96">
-                                    <div>
-                                        <h3>System Backup Operations</h3>
-                                        <p className="text-xs text-muted mt-2 leading-relaxed">Save a portable copy of all Firestore database tables as a JSON backup files. You can reload this copy at any time using the Import function below.</p>
-                                    </div>
-                                    <div className="space-y-4">
-                                        <button className="btn-secondary w-full" onClick={handleBackupExport}><Download className="w-4 h-4 mr-2 inline" /> Export JSON DB Backup</button>
-                                        <button className="btn-secondary w-full" onClick={() => document.getElementById('backup-import-react')?.click()}><Upload className="w-4 h-4 mr-2 inline" /> Restore Backup File</button>
-                                        <input type="file" id="backup-import-react" accept=".json" className="hidden" onChange={handleBackupImport} />
-                                        <hr className="border-white/5" />
-                                        <button className="btn-secondary btn-danger w-full" onClick={handleResetDB}><AlertTriangle className="w-4 h-4 mr-2 inline" /> Wipe Database Defaults</button>
-                                    </div>
-                                </div>
-                            </div>
-                        </section>
-                    )}
-
-                    {/* TAB: ACTIVITY LOGS */}
-                    {activeTab === 'logs' && (
-                        <section className="tab-pane active">
-                            <div className="content-header">
-                                <div>
-                                    <h1>System Audit Activity Logs</h1>
-                                    <p className="subtitle">Review log histories, login audits, and content updates streams.</p>
-                                </div>
-                                <div className="header-actions">
-                                    <button className="btn-secondary btn-danger" onClick={() => {
-                                        setModalConfirm({
-                                            open: true,
-                                            title: 'Clear Audit Logs',
-                                            message: 'Are you sure you want to permanently clear all CMS activity log histories?',
-                                            onConfirm: async () => {
-                                                await clearAllActivityLogs(activityLogs);
-                                                triggerToast('Audit histories cleared.', 'success');
-                                            }
-                                        });
-                                    }}><Trash2 className="w-4 h-4 mr-1 inline" /> Clear Logs</button>
-                                </div>
-                            </div>
-
-                            <div className="glass-panel p-6">
-                                <div className="mb-4 relative">
-                                    <Search className="absolute left-3 top-2.5 text-muted w-4" />
-                                    <input type="text" placeholder="Search logs by action, administrator name..." value={logsSearch} onChange={e => setLogsSearch(e.target.value)} className="pl-10" />
-                                </div>
-                                <div className="table-wrapper">
-                                    <table className="admin-table">
-                                        <thead>
-                                            <tr>
-                                                <th>Timestamp</th>
-                                                <th>Administrator Name</th>
-                                                <th>Assigned Role</th>
-                                                <th>Action Action</th>
-                                            </tr>
-                                        </thead>
-                                        <tbody>
-                                            {activityLogs.filter(l => l.user.toLowerCase().includes(logsSearch.toLowerCase()) || l.action.toLowerCase().includes(logsSearch.toLowerCase())).map(l => (
-                                                <tr key={l.id}>
-                                                    <td><code>{l.time}</code></td>
-                                                    <td><strong>{l.user}</strong></td>
-                                                    <td><span className="member-badge badge-approved text-[10px]">{l.role}</span></td>
-                                                    <td>{l.action}</td>
-                                                </tr>
-                                            ))}
-                                        </tbody>
-                                    </table>
-                                </div>
-                            </div>
-                        </section>
-                    )}
-                </div>
-            </main>
-
-            {/* ------------------------------------------------------
-                GLOBAL DIALOGS, MODALS & BACKDROPS
-            ------------------------------------------------------ */}
-            
-            {/* Modal Backdrop overlay */}
-            {(modalCategory.open || modalEvent.open || modalGallery.open || modalTeam.open || modalAnnouncement.open || modalUser.open || modalMembership.open || modalReply.open || modalConfirm.open || modalProfile || modalChangePass) && (
-                <div className="modal-backdrop active" onClick={handleBackdropClick}></div>
-            )}
-
-            {/* 1. Modal Category */}
-            {modalCategory.open && (
-                <div className="admin-modal glass-panel active" style={{ display: 'flex' }}>
-                    <div className="modal-header">
-                        <h3>{modalCategory.cat ? 'Edit Category' : 'Create Category'}</h3>
-                        <button onClick={() => setModalCategory({ open: false, cat: null })}><X /></button>
+                            </section>
+                        )}
                     </div>
-                    <form onSubmit={handleCategorySubmit} className="modal-form">
-                        <input type="hidden" id="cat-field-id" defaultValue={modalCategory.cat?.id || ''} />
-                        <div className="form-group">
-                            <label>Category Title</label>
-                            <input type="text" id="cat-field-title" defaultValue={modalCategory.cat?.title || ''} required />
-                        </div>
-                        <div className="form-group">
-                            <label>FontAwesome Icon class</label>
-                            <input type="text" id="cat-field-icon" defaultValue={modalCategory.cat?.icon || 'fas fa-tag'} required />
-                        </div>
-                        <div className="form-group">
-                            <label>Category Description</label>
-                            <textarea id="cat-field-desc" defaultValue={modalCategory.cat?.description || ''} required></textarea>
-                        </div>
-                        <div className="form-group">
-                            <label>Sort order</label>
-                            <input type="number" id="cat-field-order" defaultValue={modalCategory.cat?.displayOrder || 1} required />
-                        </div>
-                        <div className="form-group">
-                            <label className="toggle-container">
-                                <input type="checkbox" id="cat-field-enabled" defaultChecked={modalCategory.cat ? modalCategory.cat.enabled : true} />
-                                <span className="toggle-slider"></span>
-                                Enable Category Display
-                            </label>
-                        </div>
-                        <div className="modal-actions">
-                            <button type="button" className="btn-secondary" onClick={() => setModalCategory({ open: false, cat: null })}>Cancel</button>
-                            <button type="submit" className="btn-primary">Save Category</button>
-                        </div>
-                    </form>
-                </div>
-            )}
+                </main>
 
-            {/* 2. Modal Event */}
-            {modalEvent.open && (
-                <div className="admin-modal glass-panel modal-lg active" style={{ display: 'flex' }}>
-                    <div className="modal-header">
-                        <h3>{modalEvent.event ? 'Edit Performance Event' : 'Create Performance Event'}</h3>
-                        <button onClick={() => setModalEvent({ open: false, event: null })}><X /></button>
-                    </div>
-                    <form onSubmit={handleEventSubmit} className="modal-form">
-                        <input type="hidden" id="event-field-id" defaultValue={modalEvent.event?.id || ''} />
-                        <div className="form-grid">
-                            <div className="form-group span-2">
-                                <label>Event Title</label>
-                                <input type="text" id="event-field-title" defaultValue={modalEvent.event?.title || ''} required />
+                {/* ------------------------------------------------------
+                    GLOBAL DIALOGS, MODALS & BACKDROPS
+                ------------------------------------------------------ */}
+
+                {/* Modal Backdrop overlay */}
+                {(modalCategory.open || modalEvent.open || modalGallery.open || modalTeam.open || modalAnnouncement.open || modalUser.open || modalMembership.open || modalReply.open || modalConfirm.open || modalProfile || modalChangePass) && (
+                    <div className="modal-backdrop active" onClick={handleBackdropClick}></div>
+                )}
+
+                {/* 1. Modal Category */}
+                {modalCategory.open && (
+                    <div className="admin-modal glass-panel active" style={{ display: 'flex' }}>
+                        <div className="modal-header">
+                            <h3>{modalCategory.cat ? 'Edit Category' : 'Create Category'}</h3>
+                            <button onClick={() => setModalCategory({ open: false, cat: null })}><X /></button>
+                        </div>
+                        <form onSubmit={event => { event.preventDefault(); void runAction(() => handleCategorySubmit(event)); }} className="modal-form">
+                            <input type="hidden" id="cat-field-id" defaultValue={modalCategory.cat?.id || ''} />
+                            <div className="form-group">
+                                <label>Category Title</label>
+                                <input type="text" id="cat-field-title" defaultValue={modalCategory.cat?.title || ''} required />
                             </div>
                             <div className="form-group">
-                                <label>Art Category</label>
-                                <select id="event-field-category" defaultValue={modalEvent.event?.category || 'music'} required>
+                                <label>FontAwesome Icon class</label>
+                                <input type="text" id="cat-field-icon" defaultValue={modalCategory.cat?.icon || 'fas fa-tag'} required />
+                            </div>
+                            <div className="form-group">
+                                <label>Category Description</label>
+                                <textarea id="cat-field-desc" defaultValue={modalCategory.cat?.description || ''} required></textarea>
+                            </div>
+                            <div className="form-group">
+                                <label>Sort order</label>
+                                <input type="number" id="cat-field-order" defaultValue={modalCategory.cat?.displayOrder || 1} required />
+                            </div>
+                            <div className="form-group">
+                                <label className="toggle-container">
+                                    <input type="checkbox" id="cat-field-enabled" defaultChecked={modalCategory.cat ? modalCategory.cat.enabled : true} />
+                                    <span className="toggle-slider"></span>
+                                    Enable Category Display
+                                </label>
+                            </div>
+                            <div className="modal-actions">
+                                <button type="button" className="btn-secondary" onClick={() => setModalCategory({ open: false, cat: null })}>Cancel</button>
+                                <button type="submit" className="btn-primary" disabled={pending}>Save Category</button>
+                            </div>
+                        </form>
+                    </div>
+                )}
+
+                {/* 2. Modal Event */}
+                {modalEvent.open && (
+                    <div className="admin-modal glass-panel modal-lg active" style={{ display: 'flex' }}>
+                        <div className="modal-header">
+                            <h3>{modalEvent.event ? 'Edit Performance Event' : 'Create Performance Event'}</h3>
+                            <button onClick={() => setModalEvent({ open: false, event: null })}><X /></button>
+                        </div>
+                        <form onSubmit={event => { event.preventDefault(); void runAction(() => handleEventSubmit(event)); }} className="modal-form">
+                            <input type="hidden" id="event-field-id" defaultValue={modalEvent.event?.id || ''} />
+                            <div className="form-grid">
+                                <div className="form-group span-2">
+                                    <label>Event Title</label>
+                                    <input type="text" id="event-field-title" defaultValue={modalEvent.event?.title || ''} required />
+                                </div>
+                                <div className="form-group">
+                                    <label>Art Category</label>
+                                    <select id="event-field-category" defaultValue={modalEvent.event?.category || 'music'} required>
+                                        {categories.map(c => <option key={c.id} value={c.id}>{c.title}</option>)}
+                                    </select>
+                                </div>
+                                <div className="form-group span-3">
+                                    <label>Description</label>
+                                    <textarea id="event-field-desc" defaultValue={modalEvent.event?.description || ''} rows={3} required></textarea>
+                                </div>
+                                <div className="form-group">
+                                    <label>Banner image URL</label>
+                                    <input type="text" id="event-field-banner" defaultValue={modalEvent.event?.banner || ''} />
+                                </div>
+                                <div className="form-group">
+                                    <label>Venue Location</label>
+                                    <input type="text" id="event-field-venue" defaultValue={modalEvent.event?.venue || ''} required />
+                                </div>
+                                <div className="form-group">
+                                    <label>Event Date</label>
+                                    <input type="date" id="event-field-date" defaultValue={modalEvent.event?.date || ''} required />
+                                </div>
+                                <div className="form-group">
+                                    <label>Start time</label>
+                                    <input type="time" id="event-field-time" defaultValue={modalEvent.event?.time || ''} required />
+                                </div>
+                                <div className="form-group">
+                                    <label>Organizer</label>
+                                    <input type="text" id="event-field-organizer" defaultValue={modalEvent.event?.organizer || ''} />
+                                </div>
+                                <div className="form-group">
+                                    <label>Guest Artists</label>
+                                    <input type="text" id="event-field-artists" defaultValue={modalEvent.event?.guestArtists || ''} />
+                                </div>
+                                <div className="form-group">
+                                    <label>Max Participants</label>
+                                    <input type="number" id="event-field-max" defaultValue={modalEvent.event?.maxParticipants || 500} />
+                                </div>
+                                <div className="form-group">
+                                    <label>Registration Ticket link</label>
+                                    <input type="text" id="event-field-link" defaultValue={modalEvent.event?.registrationLink || '#'} />
+                                </div>
+                                <div className="form-group">
+                                    <label>Status</label>
+                                    <select id="event-field-status" defaultValue={modalEvent.event?.status || 'published'} required>
+                                        <option value="published">Published</option>
+                                        <option value="scheduled">Scheduled</option>
+                                        <option value="draft">Draft</option>
+                                        <option value="archived">Archived</option>
+                                    </select>
+                                </div>
+                                <div className="form-group span-3 flex gap-6 mt-2">
+                                    <label className="toggle-container">
+                                        <input type="checkbox" id="event-field-featured" defaultChecked={modalEvent.event?.featured || false} />
+                                        <span className="toggle-slider"></span>
+                                        Featured Event
+                                    </label>
+                                    <label className="toggle-container">
+                                        <input type="checkbox" id="event-field-timer" defaultChecked={modalEvent.event?.countdownTimer || false} />
+                                        <span className="toggle-slider"></span>
+                                        Countdown Timer
+                                    </label>
+                                </div>
+                            </div>
+                            <div className="modal-actions">
+                                <button type="button" className="btn-secondary" onClick={() => setModalEvent({ open: false, event: null })}>Cancel</button>
+                                <button type="submit" className="btn-primary" disabled={pending}>Save Event</button>
+                            </div>
+                        </form>
+                    </div>
+                )}
+
+                {/* 3. Modal Gallery properties */}
+                {modalGallery.open && (
+                    <div className="admin-modal glass-panel active" style={{ display: 'flex' }}>
+                        <div className="modal-header">
+                            <h3>Edit Gallery Media details</h3>
+                            <button onClick={() => setModalGallery({ open: false, item: null })}><X /></button>
+                        </div>
+                        <form onSubmit={event => { event.preventDefault(); void runAction(() => handleGallerySubmit(event)); }} className="modal-form">
+                            <input type="hidden" id="gallery-field-id" defaultValue={modalGallery.item.id} />
+                            <div className="gallery-preview-box mb-4">
+                                <img src={modalGallery.item.src} className="modal-image-preview" alt="preview" />
+                            </div>
+                            <div className="form-group">
+                                <label>Caption Title</label>
+                                <input type="text" id="gallery-field-title" defaultValue={modalGallery.item.title} required />
+                            </div>
+                            <div className="form-group">
+                                <label>Category</label>
+                                <select id="gallery-field-category" defaultValue={modalGallery.item.category} required>
                                     {categories.map(c => <option key={c.id} value={c.id}>{c.title}</option>)}
                                 </select>
                             </div>
-                            <div className="form-group span-3">
-                                <label>Description</label>
-                                <textarea id="event-field-desc" defaultValue={modalEvent.event?.description || ''} rows={3} required></textarea>
-                            </div>
                             <div className="form-group">
-                                <label>Banner image URL</label>
-                                <input type="text" id="event-field-banner" defaultValue={modalEvent.event?.banner || ''} />
-                            </div>
-                            <div className="form-group">
-                                <label>Venue Location</label>
-                                <input type="text" id="event-field-venue" defaultValue={modalEvent.event?.venue || ''} required />
-                            </div>
-                            <div className="form-group">
-                                <label>Event Date</label>
-                                <input type="date" id="event-field-date" defaultValue={modalEvent.event?.date || ''} required />
-                            </div>
-                            <div className="form-group">
-                                <label>Start time</label>
-                                <input type="time" id="event-field-time" defaultValue={modalEvent.event?.time || ''} required />
-                            </div>
-                            <div className="form-group">
-                                <label>Organizer</label>
-                                <input type="text" id="event-field-organizer" defaultValue={modalEvent.event?.organizer || ''} />
-                            </div>
-                            <div className="form-group">
-                                <label>Guest Artists</label>
-                                <input type="text" id="event-field-artists" defaultValue={modalEvent.event?.guestArtists || ''} />
-                            </div>
-                            <div className="form-group">
-                                <label>Max Participants</label>
-                                <input type="number" id="event-field-max" defaultValue={modalEvent.event?.maxParticipants || 500} />
-                            </div>
-                            <div className="form-group">
-                                <label>Registration Ticket link</label>
-                                <input type="text" id="event-field-link" defaultValue={modalEvent.event?.registrationLink || '#'} />
-                            </div>
-                            <div className="form-group">
-                                <label>Status</label>
-                                <select id="event-field-status" defaultValue={modalEvent.event?.status || 'published'} required>
-                                    <option value="published">Published</option>
-                                    <option value="scheduled">Scheduled</option>
-                                    <option value="draft">Draft</option>
-                                    <option value="archived">Archived</option>
+                                <label>Aspect ratio layout size</label>
+                                <select id="gallery-field-size" defaultValue={modalGallery.item.size || ''}>
+                                    <option value="">Normal Aspect (Square)</option>
+                                    <option value="size-tall">Tall aspect (Portrait)</option>
+                                    <option value="size-wide">Wide aspect (Landscape)</option>
                                 </select>
                             </div>
-                            <div className="form-group span-3 flex gap-6 mt-2">
-                                <label className="toggle-container">
-                                    <input type="checkbox" id="event-field-featured" defaultChecked={modalEvent.event?.featured || false} />
-                                    <span className="toggle-slider"></span>
-                                    Featured Event
-                                </label>
-                                <label className="toggle-container">
-                                    <input type="checkbox" id="event-field-timer" defaultChecked={modalEvent.event?.countdownTimer || false} />
-                                    <span className="toggle-slider"></span>
-                                    Countdown Timer
-                                </label>
-                            </div>
-                        </div>
-                        <div className="modal-actions">
-                            <button type="button" className="btn-secondary" onClick={() => setModalEvent({ open: false, event: null })}>Cancel</button>
-                            <button type="submit" className="btn-primary">Save Event</button>
-                        </div>
-                    </form>
-                </div>
-            )}
-
-            {/* 3. Modal Gallery properties */}
-            {modalGallery.open && (
-                <div className="admin-modal glass-panel active" style={{ display: 'flex' }}>
-                    <div className="modal-header">
-                        <h3>Edit Gallery Media details</h3>
-                        <button onClick={() => setModalGallery({ open: false, item: null })}><X /></button>
-                    </div>
-                    <form onSubmit={handleGallerySubmit} className="modal-form">
-                        <input type="hidden" id="gallery-field-id" defaultValue={modalGallery.item.id} />
-                        <div className="gallery-preview-box mb-4">
-                            <img src={modalGallery.item.src} className="modal-image-preview" alt="preview" />
-                        </div>
-                        <div className="form-group">
-                            <label>Caption Title</label>
-                            <input type="text" id="gallery-field-title" defaultValue={modalGallery.item.title} required />
-                        </div>
-                        <div className="form-group">
-                            <label>Category</label>
-                            <select id="gallery-field-category" defaultValue={modalGallery.item.category} required>
-                                {categories.map(c => <option key={c.id} value={c.id}>{c.title}</option>)}
-                            </select>
-                        </div>
-                        <div className="form-group">
-                            <label>Aspect ratio layout size</label>
-                            <select id="gallery-field-size" defaultValue={modalGallery.item.size || ''}>
-                                <option value="">Normal Aspect (Square)</option>
-                                <option value="size-tall">Tall aspect (Portrait)</option>
-                                <option value="size-wide">Wide aspect (Landscape)</option>
-                            </select>
-                        </div>
-                        <div className="form-group">
-                            <label>Description detail</label>
-                            <textarea id="gallery-field-desc" defaultValue={modalGallery.item.desc || ''} required></textarea>
-                        </div>
-                        <div className="form-group">
-                            <label className="toggle-container">
-                                <input type="checkbox" id="gallery-field-featured" defaultChecked={modalGallery.item.featured === true} />
-                                <span className="toggle-slider"></span>
-                                Featured curated image
-                            </label>
-                        </div>
-                        <div className="modal-actions">
-                            <button type="button" className="btn-secondary" onClick={() => setModalGallery({ open: false, item: null })}>Cancel</button>
-                            <button type="submit" className="btn-primary">Save details</button>
-                        </div>
-                    </form>
-                </div>
-            )}
-
-            {/* 4. Modal Team Member */}
-            {modalTeam.open && (
-                <div className="admin-modal glass-panel active" style={{ display: 'flex' }}>
-                    <div className="modal-header">
-                        <h3>{modalTeam.member ? 'Edit Member Profile' : 'Add Team Member'}</h3>
-                        <button onClick={() => setModalTeam({ open: false, member: null })}><X /></button>
-                    </div>
-                    <form onSubmit={handleTeamSubmit} className="modal-form">
-                        <input type="hidden" id="team-field-id" defaultValue={modalTeam.member?.id || ''} />
-                        <div className="form-group">
-                            <label>Full Name</label>
-                            <input type="text" id="team-field-name" defaultValue={modalTeam.member?.name || ''} required />
-                        </div>
-                        <div className="form-group">
-                            <label>Assigned Position Role</label>
-                            <select id="team-field-role" defaultValue={modalTeam.member?.role || 'Committee Member'} required>
-                                <option value="President">President</option>
-                                <option value="Vice President">Vice President</option>
-                                <option value="Secretary">Secretary</option>
-                                <option value="Assistant Secretary">Assistant Secretary</option>
-                                <option value="Treasurer">Treasurer</option>
-                                <option value="Editor">Editor</option>
-                                <option value="Event Coordinates">Event Coordinates</option>
-                            </select>
-                        </div>
-                        <div className="form-group">
-                            <label>Photo URL / Path</label>
-                            <input type="text" id="team-field-photo" defaultValue={modalTeam.member?.image || ''} placeholder="ASSETS/images/p.jpeg" />
-                        </div>
-                        <div className="form-group">
-                            <label>Manifesto Biography</label>
-                            <textarea id="team-field-bio" defaultValue={modalTeam.member?.bio || ''} required rows={3}></textarea>
-                        </div>
-                        <div className="form-group">
-                            <label>Email Address</label>
-                            <input type="email" id="team-field-email" defaultValue={modalTeam.member?.email || ''} required />
-                        </div>
-                        <div className="form-group">
-                            <label>Phone Contact</label>
-                            <input type="text" id="team-field-phone" defaultValue={modalTeam.member?.phone || ''} />
-                        </div>
-                        <div className="form-group">
-                            <label>LinkedIn Url</label>
-                            <input type="text" id="team-field-linkedin" defaultValue={modalTeam.member?.linkedin || '#'} />
-                        </div>
-                        <div className="form-group">
-                            <label>Instagram Url</label>
-                            <input type="text" id="team-field-instagram" defaultValue={modalTeam.member?.instagram || '#'} />
-                        </div>
-                        <div className="form-group">
-                            <label>Twitter/X Url</label>
-                            <input type="text" id="team-field-twitter" defaultValue={modalTeam.member?.twitter || '#'} />
-                        </div>
-                        <div className="form-group">
-                            <label>Sort order</label>
-                            <input type="number" id="team-field-order" defaultValue={modalTeam.member?.displayOrder || 1} required />
-                        </div>
-                        <div className="form-group">
-                            <label className="toggle-container">
-                                <input type="checkbox" id="team-field-active" defaultChecked={modalTeam.member ? modalTeam.member.active : true} />
-                                <span className="toggle-slider"></span>
-                                Active Directory status
-                            </label>
-                        </div>
-                        <div className="modal-actions">
-                            <button type="button" className="btn-secondary" onClick={() => setModalTeam({ open: false, member: null })}>Cancel</button>
-                            <button type="submit" className="btn-primary">Save Member</button>
-                        </div>
-                    </form>
-                </div>
-            )}
-
-            {/* 5. Modal Announcement notice */}
-            {modalAnnouncement.open && (
-                <div className="admin-modal glass-panel active" style={{ display: 'flex' }}>
-                    <div className="modal-header">
-                        <h3>{modalAnnouncement.notice ? 'Edit Notice' : 'Post Announcement'}</h3>
-                        <button onClick={() => setModalAnnouncement({ open: false, notice: null })}><X /></button>
-                    </div>
-                    <form onSubmit={handleAnnouncementSubmit} className="modal-form">
-                        <input type="hidden" id="ann-field-id" defaultValue={modalAnnouncement.notice?.id || ''} />
-                        <div className="form-group">
-                            <label>Notice title</label>
-                            <input type="text" id="ann-field-title" defaultValue={modalAnnouncement.notice?.title || ''} required />
-                        </div>
-                        <div className="form-group">
-                            <label>Content details</label>
-                            <textarea id="ann-field-content" defaultValue={modalAnnouncement.notice?.content || ''} rows={4} required></textarea>
-                        </div>
-                        <div className="form-group">
-                            <label>Featured Image URL</label>
-                            <input type="text" id="ann-field-image" defaultValue={modalAnnouncement.notice?.image || ''} />
-                        </div>
-                        <div className="form-grid">
                             <div className="form-group">
-                                <label>Publish Date</label>
-                                <input type="date" id="ann-field-publish" defaultValue={modalAnnouncement.notice?.publishDate || ''} required />
+                                <label>Description detail</label>
+                                <textarea id="gallery-field-desc" defaultValue={modalGallery.item.desc || ''} required></textarea>
+                            </div>
+                            <div className="modal-actions">
+                                <button type="button" className="btn-secondary" onClick={() => setModalGallery({ open: false, item: null })}>Cancel</button>
+                                <button type="submit" className="btn-primary" disabled={pending}>Save details</button>
+                            </div>
+                        </form>
+                    </div>
+                )}
+
+                {/* 4. Modal Team Member */}
+                {modalTeam.open && (
+                    <div className="admin-modal glass-panel active" style={{ display: 'flex' }}>
+                        <div className="modal-header">
+                            <h3>{modalTeam.member ? 'Edit Member Profile' : 'Add Team Member'}</h3>
+                            <button onClick={() => setModalTeam({ open: false, member: null })}><X /></button>
+                        </div>
+                        <form onSubmit={event => { event.preventDefault(); void runAction(() => handleTeamSubmit(event)); }} className="modal-form">
+                            <input type="hidden" id="team-field-id" defaultValue={modalTeam.member?.id || ''} />
+                            <div className="form-group">
+                                <label>Full Name</label>
+                                <input type="text" id="team-field-name" defaultValue={modalTeam.member?.name || ''} required />
                             </div>
                             <div className="form-group">
-                                <label>Expiry Date</label>
-                                <input type="date" id="ann-field-expiry" defaultValue={modalAnnouncement.notice?.expiryDate || ''} required />
+                                <label>Assigned Position Role</label>
+                                <select id="team-field-role" defaultValue={modalTeam.member?.role === 'Event Coordinates' ? 'Event Coordinator' : modalTeam.member?.role || 'Committee Member'} required>
+                                    <option value="President">President</option>
+                                    <option value="Vice President">Vice President</option>
+                                    <option value="Secretary">Secretary</option>
+                                    <option value="Assistant Secretary">Assistant Secretary</option>
+                                    <option value="Treasurer">Treasurer</option>
+                                    <option value="Editor">Editor</option>
+                                    <option value="Event Coordinator">Event Coordinator</option>
+                                    <option value="Committee Member">Committee Member</option>
+                                </select>
                             </div>
-                        </div>
-                        <div className="form-group flex gap-6 mt-2">
-                            <label className="toggle-container">
-                                <input type="checkbox" id="ann-field-pinned" defaultChecked={modalAnnouncement.notice?.pinned || false} />
-                                <span className="toggle-slider"></span>
-                                Pin notice to top
-                            </label>
-                            <label className="toggle-container">
-                                <input type="checkbox" id="ann-field-scheduled" defaultChecked={modalAnnouncement.notice?.scheduled || false} />
-                                <span className="toggle-slider"></span>
-                                Scheduled publish
-                            </label>
-                        </div>
-                        <div className="form-group">
-                            <label>Visibility status</label>
-                            <select id="ann-field-status" defaultValue={modalAnnouncement.notice?.status || 'published'} required>
-                                <option value="published">Visible (Live)</option>
-                                <option value="draft">Draft (Hidden)</option>
-                            </select>
-                        </div>
-                        <div className="modal-actions">
-                            <button type="button" className="btn-secondary" onClick={() => setModalAnnouncement({ open: false, notice: null })}>Cancel</button>
-                            <button type="submit" className="btn-primary">Save Announcement</button>
-                        </div>
-                    </form>
-                </div>
-            )}
-
-            {/* 6. Modal Create User */}
-            {modalUser.open && (
-                <div className="admin-modal glass-panel active" style={{ display: 'flex' }}>
-                    <div className="modal-header">
-                        <h3>Add Administrator Login</h3>
-                        <button onClick={() => setModalUser({ open: false })}><X /></button>
+                            <div className="form-group">
+                                <label>Photo URL / Path</label>
+                                <input type="text" id="team-field-photo" defaultValue={modalTeam.member?.image || ''} placeholder="ASSETS/images/p.jpeg" />
+                            </div>
+                            <div className="form-group">
+                                <label>Manifesto Biography</label>
+                                <textarea id="team-field-bio" defaultValue={modalTeam.member?.bio || ''} required rows={3}></textarea>
+                            </div>
+                            <div className="form-group">
+                                <label>Email Address</label>
+                                <input type="email" id="team-field-email" defaultValue={modalTeam.member?.email || ''} required />
+                            </div>
+                            <div className="form-group">
+                                <label>Phone Contact</label>
+                                <input type="text" id="team-field-phone" defaultValue={modalTeam.member?.phone || ''} />
+                            </div>
+                            <div className="form-group">
+                                <label>LinkedIn Url</label>
+                                <input type="text" id="team-field-linkedin" defaultValue={modalTeam.member?.linkedin || '#'} />
+                            </div>
+                            <div className="form-group">
+                                <label>Instagram Url</label>
+                                <input type="text" id="team-field-instagram" defaultValue={modalTeam.member?.instagram || '#'} />
+                            </div>
+                            <div className="form-group">
+                                <label>Twitter/X Url</label>
+                                <input type="text" id="team-field-twitter" defaultValue={modalTeam.member?.twitter || '#'} />
+                            </div>
+                            <div className="form-group">
+                                <label>Sort order</label>
+                                <input type="number" id="team-field-order" defaultValue={modalTeam.member?.displayOrder || 1} required />
+                            </div>
+                            <div className="form-group">
+                                <label className="toggle-container">
+                                    <input type="checkbox" id="team-field-active" defaultChecked={modalTeam.member ? modalTeam.member.active : true} />
+                                    <span className="toggle-slider"></span>
+                                    Active Directory status
+                                </label>
+                            </div>
+                            <div className="modal-actions">
+                                <button type="button" className="btn-secondary" onClick={() => setModalTeam({ open: false, member: null })}>Cancel</button>
+                                <button type="submit" className="btn-primary" disabled={pending}>Save Member</button>
+                            </div>
+                        </form>
                     </div>
-                    <form onSubmit={async (e) => {
-                        e.preventDefault();
-                        const form = e.target as HTMLFormElement;
-                        const username = (form.querySelector('#user-username') as HTMLInputElement).value.trim();
-                        const name = (form.querySelector('#user-name') as HTMLInputElement).value.trim();
-                        const email = (form.querySelector('#user-email') as HTMLInputElement).value.trim();
-                        const role = (form.querySelector('#user-role') as HTMLSelectElement).value;
-                        const password = (form.querySelector('#user-pass') as HTMLInputElement).value;
-                        
-                        const data = {
-                            username, password, name, role, email,
-                            avatar: 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=150&h=150&q=80'
-                        };
-                        
-                        const newUid = Math.random().toString(36).substring(2, 9);
-                        await registerAdmin(newUid, data);
-                        triggerToast(`Account for "${name}" registered.`, 'success');
-                        writeLog(activeUser.name, activeUser.role, `created admin account user "${username}"`);
-                        setModalUser({ open: false });
+                )}
+
+                {/* 5. Modal Announcement notice */}
+                {modalAnnouncement.open && (
+                    <div className="admin-modal glass-panel active" style={{ display: 'flex' }}>
+                        <div className="modal-header">
+                            <h3>{modalAnnouncement.notice ? 'Edit Notice' : 'Post Announcement'}</h3>
+                            <button onClick={() => setModalAnnouncement({ open: false, notice: null })}><X /></button>
+                        </div>
+                        <form onSubmit={event => { event.preventDefault(); void runAction(() => handleAnnouncementSubmit(event)); }} className="modal-form">
+                            <input type="hidden" id="ann-field-id" defaultValue={modalAnnouncement.notice?.id || ''} />
+                            <div className="form-group">
+                                <label>Notice title</label>
+                                <input type="text" id="ann-field-title" defaultValue={modalAnnouncement.notice?.title || ''} required />
+                            </div>
+                            <div className="form-group">
+                                <label>Content details</label>
+                                <textarea id="ann-field-content" defaultValue={modalAnnouncement.notice?.content || ''} rows={4} required></textarea>
+                            </div>
+                            <div className="form-group">
+                                <label>Featured Image URL</label>
+                                <input type="text" id="ann-field-image" defaultValue={modalAnnouncement.notice?.image || ''} />
+                            </div>
+                            <div className="form-grid">
+                                <div className="form-group">
+                                    <label>Publish Date</label>
+                                    <input type="date" id="ann-field-publish" defaultValue={modalAnnouncement.notice?.publishDate || ''} required />
+                                </div>
+                                <div className="form-group">
+                                    <label>Expiry Date</label>
+                                    <input type="date" id="ann-field-expiry" defaultValue={modalAnnouncement.notice?.expiryDate || ''} required />
+                                </div>
+                            </div>
+                            <div className="form-group flex gap-6 mt-2">
+                                <label className="toggle-container">
+                                    <input type="checkbox" id="ann-field-pinned" defaultChecked={modalAnnouncement.notice?.pinned || false} />
+                                    <span className="toggle-slider"></span>
+                                    Pin notice to top
+                                </label>
+                                <label className="toggle-container">
+                                    <input type="checkbox" id="ann-field-scheduled" defaultChecked={modalAnnouncement.notice?.scheduled || false} />
+                                    <span className="toggle-slider"></span>
+                                    Scheduled publish
+                                </label>
+                            </div>
+                            <div className="form-group">
+                                <label>Visibility status</label>
+                                <select id="ann-field-status" defaultValue={modalAnnouncement.notice?.status || 'published'} required>
+                                    <option value="published">Visible (Live)</option>
+                                    <option value="draft">Draft (Hidden)</option>
+                                </select>
+                            </div>
+                            <div className="modal-actions">
+                                <button type="button" className="btn-secondary" onClick={() => setModalAnnouncement({ open: false, notice: null })}>Cancel</button>
+                                <button type="submit" className="btn-primary" disabled={pending}>Save Announcement</button>
+                            </div>
+                        </form>
+                    </div>
+                )}
+
+                {/* 6. Modal Create User */}
+                {modalUser.open && (
+                    <div className="admin-modal glass-panel active" style={{ display: 'flex' }}>
+                        <div className="modal-header">
+                            <h3>Add Administrator Login</h3>
+                            <button onClick={() => setModalUser({ open: false })}><X /></button>
+                        </div>
+                        <form onSubmit={e => {
+                            e.preventDefault();
+                            const form = e.currentTarget;
+                            void runAction(async () => {
+                            const username = (form.querySelector('#user-username') as HTMLInputElement).value.trim();
+                            const name = (form.querySelector('#user-name') as HTMLInputElement).value.trim();
+                            const email = (form.querySelector('#user-email') as HTMLInputElement).value.trim();
+                            const role = (form.querySelector('#user-role') as HTMLSelectElement).value;
+                            const password = (form.querySelector('#user-pass') as HTMLInputElement).value;
+
+                            await registerAdmin({ username, password, name, role, email });
+                            triggerToast(`Account for "${name}" registered.`, 'success');
+                            setModalUser({ open: false });
+                        });
                     }} className="modal-form">
                         <div className="form-group">
                             <label>Username</label>
@@ -2480,7 +2166,7 @@ export default function AdminPortal() {
                         </div>
                         <div className="form-group">
                             <label>Permission Role</label>
-                            <select id="user-role" required>
+                            <select id="user-role" defaultValue="Gallery Manager" required>
                                 <option value="Super Admin">Super Admin</option>
                                 <option value="Admin">Admin</option>
                                 <option value="Editor">Editor</option>
@@ -2490,11 +2176,11 @@ export default function AdminPortal() {
                         </div>
                         <div className="form-group">
                             <label>Login Password</label>
-                            <input type="password" id="user-pass" required placeholder="••••••••" />
+                            <input type="password" id="user-pass" autoComplete="new-password" minLength={12} maxLength={128} required placeholder="••••••••" />
                         </div>
                         <div className="modal-actions">
                             <button type="button" className="btn-secondary" onClick={() => setModalUser({ open: false })}>Cancel</button>
-                            <button type="submit" className="btn-primary">Register Account</button>
+                            <button type="submit" className="btn-primary" disabled={pending}>Register Account</button>
                         </div>
                     </form>
                 </div>
@@ -2525,8 +2211,8 @@ export default function AdminPortal() {
                         <button className="btn-secondary" onClick={() => setModalMembership({ open: false, applicant: null })}>Cancel</button>
                         {modalMembership.applicant.status === 'pending' && (
                             <>
-                                <button className="btn-secondary btn-danger" onClick={() => handleMembershipStatus(modalMembership.applicant.id, modalMembership.applicant.name, modalMembership.applicant.email, 'rejected')}><X className="w-3.5 mr-1" /> Reject</button>
-                                <button className="btn-primary" onClick={() => handleMembershipStatus(modalMembership.applicant.id, modalMembership.applicant.name, modalMembership.applicant.email, 'approved')}><Check className="w-3.5 mr-1" /> Approve Applicant</button>
+                                <button className="btn-secondary btn-danger" disabled={pending} onClick={() => void runAction(() => handleMembershipStatus(modalMembership.applicant.id, modalMembership.applicant.name, 'rejected'))}><X className="w-3.5 mr-1" /> Reject</button>
+                                <button className="btn-primary" disabled={pending} onClick={() => void runAction(() => handleMembershipStatus(modalMembership.applicant.id, modalMembership.applicant.name, 'approved'))}><Check className="w-3.5 mr-1" /> Approve Applicant</button>
                             </>
                         )}
                     </div>
@@ -2555,7 +2241,7 @@ export default function AdminPortal() {
                         </div>
                         <div className="modal-actions">
                             <button type="button" className="btn-secondary" onClick={() => setModalReply({ open: false, msg: null })}>Cancel</button>
-                            <button type="submit" className="btn-primary">Send Response</button>
+                            <button type="submit" className="btn-primary">Open email draft</button>
                         </div>
                     </form>
                 </div>
@@ -2573,60 +2259,45 @@ export default function AdminPortal() {
                     </div>
                     <div className="modal-actions">
                         <button className="btn-secondary" onClick={() => setModalConfirm({ open: false, title: '', message: '', onConfirm: null })}>Cancel</button>
-                        <button className="btn-primary btn-danger" onClick={() => {
-                            if (modalConfirm.onConfirm) modalConfirm.onConfirm();
-                            setModalConfirm({ open: false, title: '', message: '', onConfirm: null });
-                        }}>Yes, Confirm</button>
+                        <button className="btn-primary btn-danger" disabled={pending} onClick={() => void runAction(async () => {
+                                await modalConfirm.onConfirm?.();
+                                setModalConfirm({ open: false, title: '', message: '', onConfirm: null });
+                            })}>Yes, Confirm</button>
+                        </div>
                     </div>
-                </div>
-            )}
+                )}
 
-            {/* 10. Modal Profile Settings */}
-            {modalProfile && (
-                <div className="admin-modal glass-panel active" style={{ display: 'flex' }}>
-                    <div className="modal-header">
-                        <h3>Profile Settings</h3>
-                        <button onClick={() => setModalProfile(false)}><X /></button>
-                    </div>
-                    <form onSubmit={async (e) => {
-                        e.preventDefault();
-                        const form = e.target as HTMLFormElement;
-                        const name = (form.querySelector('#profile-name') as HTMLInputElement).value.trim();
-                        const email = (form.querySelector('#profile-email') as HTMLInputElement).value.trim();
-                        const enable2fa = (form.querySelector('#profile-2fa') as HTMLInputElement).checked;
-                        
-                        // Update in Firestore users collection
-                        await updateDocument('users', activeUser.uid, { name, email });
-                        
-                        // Save 2FA preference
-                        const users2FA = JSON.parse(localStorage.getItem('users_2fa_enabled') || '{}');
-                        users2FA[activeUser.username] = enable2fa;
-                        localStorage.setItem('users_2fa_enabled', JSON.stringify(users2FA));
-                        
-                        triggerToast('Profile updated.', 'success');
-                        setModalProfile(false);
+                {/* 10. Modal Profile Settings */}
+                {modalProfile && (
+                    <div className="admin-modal glass-panel active" style={{ display: 'flex' }}>
+                        <div className="modal-header">
+                            <h3>Profile Settings</h3>
+                            <button onClick={() => setModalProfile(false)}><X /></button>
+                        </div>
+                        <form onSubmit={e => {
+                            e.preventDefault();
+                            const form = e.currentTarget;
+                            void runAction(async () => {
+                            const name = (form.querySelector('#profile-name') as HTMLInputElement).value.trim();
+                            await updateDocument('users', activeUser.uid, { name });
+                            triggerToast('Profile updated.', 'success');
+                            setModalProfile(false);
+                        });
                     }} className="modal-form">
                         <div className="profile-avatar-upload mb-4 flex flex-col items-center">
                             <img src={activeUser.avatar} className="w-20 h-20 rounded-full border border-gold" alt="avatar" />
                         </div>
                         <div className="form-group">
                             <label>Full name</label>
-                            <input type="text" id="profile-name" defaultValue={activeUser.name} required />
+                            <input type="text" id="profile-name" defaultValue={activeUser.name} maxLength={100} required />
                         </div>
                         <div className="form-group">
                             <label>Email Address</label>
-                            <input type="email" id="profile-email" defaultValue={activeUser.email} required />
-                        </div>
-                        <div className="form-group">
-                            <label className="toggle-container">
-                                <input type="checkbox" id="profile-2fa" defaultChecked={JSON.parse(localStorage.getItem('users_2fa_enabled') || '{}')[activeUser.username] === true} />
-                                <span className="toggle-slider"></span>
-                                Enable Simulated 2FA authentication
-                            </label>
+                            <input type="email" id="profile-email" value={activeUser.email} readOnly />
                         </div>
                         <div className="modal-actions">
                             <button type="button" className="btn-secondary" onClick={() => setModalProfile(false)}>Cancel</button>
-                            <button type="submit" className="btn-primary">Update Profile</button>
+                            <button type="submit" className="btn-primary" disabled={pending}>Update Profile</button>
                         </div>
                     </form>
                 </div>
@@ -2639,48 +2310,47 @@ export default function AdminPortal() {
                         <h3>Change Password</h3>
                         <button onClick={() => setModalChangePass(false)}><X /></button>
                     </div>
-                    <form onSubmit={async (e) => {
+                    <form onSubmit={e => {
                         e.preventDefault();
-                        const form = e.target as HTMLFormElement;
-                        const current = (form.querySelector('#change-pass-current') as HTMLInputElement).value;
-                        const newPass = (form.querySelector('#change-pass-new') as HTMLInputElement).value;
-                        const confirmPass = (form.querySelector('#change-pass-confirm') as HTMLInputElement).value;
-                        
-                        if (current !== 'password123') {
-                            triggerToast('Current password incorrect.', 'error');
-                            return;
-                        }
-                        if (newPass !== confirmPass) {
-                            triggerToast('New passwords do not match.', 'error');
-                            return;
-                        }
-                        
-                        triggerToast('Password updated successfully.', 'success');
-                        setModalChangePass(false);
-                        writeLog(activeUser.name, activeUser.role, 'updated admin login password credentials');
+                        const form = e.currentTarget;
+                        void runAction(async () => {
+                            const current = (form.querySelector('#change-pass-current') as HTMLInputElement).value;
+                            const newPass = (form.querySelector('#change-pass-new') as HTMLInputElement).value;
+                            const confirmPass = (form.querySelector('#change-pass-confirm') as HTMLInputElement).value;
+
+                            if (newPass !== confirmPass) {
+                                triggerToast('New passwords do not match.', 'error');
+                                return;
+                            }
+
+                            await changePassword(current, newPass);
+                            triggerToast('Password updated successfully.', 'success');
+                            setModalChangePass(false);
+                            writeLog(activeUser.name, activeUser.role, 'updated admin login password credentials');
+                        });
                     }} className="modal-form">
                         <div className="form-group">
                             <label>Current Password</label>
-                            <input type="password" id="change-pass-current" required placeholder="••••••••" />
+                            <input type="password" id="change-pass-current" autoComplete="current-password" required placeholder="••••••••" />
                         </div>
                         <div className="form-group">
                             <label>New Password</label>
-                            <input type="password" id="change-pass-new" required placeholder="••••••••" />
+                            <input type="password" id="change-pass-new" autoComplete="new-password" minLength={12} maxLength={128} required placeholder="••••••••" />
                         </div>
                         <div className="form-group">
                             <label>Confirm New Password</label>
-                            <input type="password" id="change-pass-confirm" required placeholder="••••••••" />
+                            <input type="password" id="change-pass-confirm" autoComplete="new-password" minLength={12} maxLength={128} required placeholder="••••••••" />
                         </div>
                         <div className="modal-actions">
                             <button type="button" className="btn-secondary" onClick={() => setModalChangePass(false)}>Cancel</button>
-                            <button type="submit" className="btn-primary">Update Password</button>
+                            <button type="submit" className="btn-primary" disabled={pending}>Update Password</button>
                         </div>
                     </form>
                 </div>
             )}
 
             {/* Toasts Notifications list renderer */}
-            <div className="admin-toast-container">
+            <div className="admin-toast-container" role="status" aria-live="polite">
                 {toasts.map(t => (
                     <div key={t.id} className={`admin-toast show toast-${t.type}`}>
                         {t.type === 'success' ? <CheckCircle2 className="w-5 h-5" /> : t.type === 'error' ? <AlertTriangle className="w-5 h-5" /> : <Bell className="w-5 h-5" />}

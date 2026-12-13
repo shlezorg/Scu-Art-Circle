@@ -1,6 +1,9 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useFirestoreDoc, useFirestoreCollection } from '../hooks/useFirestore';
-import { addDocument } from '../firebase/firestore';
+import { serverTimestamp } from '../firebase/firestore';
+import { getShowcase, submitRsvp } from '../services/adminApi';
+import type { BoardMember, ShowcasePhoto } from '../services/adminApi';
+import { DEFAULT_ABOUT, DEFAULT_HERO, DEFAULT_SETTINGS } from '../data/siteDefaults';
 import { createContactMessage, createMembership } from '../services/cms';
 
 // CSS Imports
@@ -15,17 +18,81 @@ import '../CSS/Sections/faq.css';
 import '../CSS/Sections/contact.css';
 import '../CSS/Sections/footer.css';
 
+const galleryCategories: Record<string, string> = {
+    music: 'Music', dance: 'Dance', drama: 'Drama', visual: 'Visual Arts'
+};
+
+function GalleryLightbox({ photo, position, total, onClose, onMove }: {
+    photo: ShowcasePhoto;
+    position: number;
+    total: number;
+    onClose: () => void;
+    onMove: (direction: number) => void;
+}) {
+    const dialog = useRef<HTMLDialogElement>(null);
+
+    useEffect(() => {
+        const element = dialog.current;
+        element?.showModal();
+        return () => element?.close();
+    }, []);
+
+    return (
+        <dialog ref={dialog} className="gallery-lightbox" aria-label="Gallery photo"
+            onCancel={event => { event.preventDefault(); onClose(); }}
+            onClick={event => { if (event.target === event.currentTarget) onClose(); }}
+            onKeyDown={event => {
+                if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+                    event.preventDefault();
+                    onMove(event.key === 'ArrowLeft' ? -1 : 1);
+                }
+            }}>
+            <div className="gallery-lightbox-content">
+                <button type="button" className="gallery-lightbox-close" aria-label="Close photo" autoFocus onClick={onClose}>×</button>
+                <img src={photo.src} alt={photo.title || 'Art Circle gallery photo'} />
+                <div className="gallery-lightbox-controls">
+                    {total > 1 && <button type="button" aria-label="Previous photo" onClick={() => onMove(-1)}>‹</button>}
+                    <div className="gallery-lightbox-caption" aria-live="polite">
+                        <h3>{photo.title || 'Art Circle gallery'}</h3>
+                        {photo.desc && <p>{photo.desc}</p>}
+                        <span>{position} / {total}</span>
+                    </div>
+                    {total > 1 && <button type="button" aria-label="Next photo" onClick={() => onMove(1)}>›</button>}
+                </div>
+            </div>
+        </dialog>
+    );
+}
+
 export default function Home() {
     // ----------------------------------------------------------------------
     // DATABASE BINDINGS
     // ----------------------------------------------------------------------
-    const [settings, loadingSettings] = useFirestoreDoc('settings', 'singleton');
-    const [hero, loadingHero] = useFirestoreDoc('hero', 'singleton');
-    const [about, loadingAbout] = useFirestoreDoc('about', 'singleton');
-    const [categories] = useFirestoreCollection('categories');
-    const [events] = useFirestoreCollection('events');
-    const [gallery] = useFirestoreCollection('gallery');
-    const [team] = useFirestoreCollection('team');
+    const [savedSettings, loadingSettings] = useFirestoreDoc('settings', 'singleton');
+    const [savedHero, loadingHero] = useFirestoreDoc('hero', 'singleton');
+    const [savedAbout, loadingAbout] = useFirestoreDoc('about', 'singleton');
+    const [categories] = useFirestoreCollection('categories', true, 'enabled', true);
+    const [events] = useFirestoreCollection('events', true, 'status', 'published');
+    const settings = { ...DEFAULT_SETTINGS, ...savedSettings };
+    const hero = { ...DEFAULT_HERO, ...savedHero };
+    const about = { ...DEFAULT_ABOUT, ...savedAbout };
+    const [photos, setPhotos] = useState<ShowcasePhoto[]>([]);
+    const [board, setBoard] = useState<BoardMember[]>([]);
+    const [showcaseStatus, setShowcaseStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+
+    useEffect(() => {
+        let active = true;
+        getShowcase().then(data => {
+            if (active) {
+                setPhotos(data.photos);
+                setBoard(data.board);
+                setShowcaseStatus('ready');
+            }
+        }, () => {
+            if (active) setShowcaseStatus('error');
+        });
+        return () => { active = false; };
+    }, []);
 
     // ----------------------------------------------------------------------
     // COMPONENT INTERACTIVE STATES
@@ -37,9 +104,11 @@ export default function Home() {
     // Modals, Drawers & Lightboxes
     const [rsvpDrawer, setRsvpDrawer] = useState<{ open: boolean; event: any }>({ open: false, event: null });
     const [membershipDrawer, setMembershipDrawer] = useState(false);
-    const [lightbox, setLightbox] = useState<{ open: boolean; index: number; list: any[] }>({ open: false, index: 0, list: [] });
-    const [manifestoModal, setManifestoModal] = useState<{ open: boolean; member: any }>({ open: false, member: null });
-    const [galleryFilter, setGalleryFilter] = useState('all');
+    const [galleryCategory, setGalleryCategory] = useState('');
+    const [photoIndex, setPhotoIndex] = useState<number | null>(null);
+    const photoCategories = [...new Set(photos.map(photo => photo.category).filter(Boolean))];
+    const visiblePhotos = galleryCategory ? photos.filter(photo => photo.category === galleryCategory) : photos;
+    const activePhoto = photoIndex === null ? undefined : visiblePhotos[photoIndex];
 
     // Contact Form State
     const [contactName, setContactName] = useState('');
@@ -50,6 +119,7 @@ export default function Home() {
     // RSVP Form State
     const [rsvpName, setRsvpName] = useState('');
     const [rsvpEmail, setRsvpEmail] = useState('');
+    const [sendingRsvp, setSendingRsvp] = useState(false);
 
     // Membership Form State
     const [memberName, setMemberName] = useState('');
@@ -70,7 +140,6 @@ export default function Home() {
     const handleBackdropClick = () => {
         setRsvpDrawer({ open: false, event: null });
         setMembershipDrawer(false);
-        setManifestoModal({ open: false, member: null });
     };
 
     // ----------------------------------------------------------------------
@@ -82,22 +151,16 @@ export default function Home() {
         setSendingContact(true);
 
         const data = {
-            name: contactName,
-            email: contactEmail,
-            message: contactMsg,
-            submittedAt: new Date().toISOString(),
+            name: contactName.trim(),
+            email: contactEmail.trim(),
+            message: contactMsg.trim(),
+            submittedAt: serverTimestamp(),
             read: false,
             attachments: []
         };
 
         try {
             await createContactMessage(data);
-            await addDocument('notifications', {
-                type: 'warning',
-                title: `New contact message from ${contactName}`,
-                time: 'Just Now',
-                read: false
-            });
             triggerToast(`Thank you, ${contactName}! Your message has been sent successfully.`);
             setContactName('');
             setContactEmail('');
@@ -114,21 +177,24 @@ export default function Home() {
         const event = rsvpDrawer.event;
         if (!event) return;
 
-        const data = {
-            name: rsvpName,
-            email: rsvpEmail,
-            eventId: event.id,
-            submittedAt: new Date().toISOString()
-        };
-
+        setSendingRsvp(true);
         try {
-            await addDocument('rsvpRegistrations', data);
-            triggerToast(`Congratulations ${rsvpName}! You are registered for ${event.title}.`);
+            await submitRsvp(event.id, rsvpName.trim(), rsvpEmail.trim());
+            triggerToast(`You are registered for ${event.title}.`);
             setRsvpName('');
             setRsvpEmail('');
             setRsvpDrawer({ open: false, event: null });
-        } catch (err) {
-            triggerToast('Failed to register. Please try again.');
+        } catch (error) {
+            const code = (error as { code?: string }).code;
+            if (code === 'functions/already-exists') {
+                triggerToast('This email is already registered for the event.');
+            } else if (code === 'functions/resource-exhausted') {
+                triggerToast('This event has reached capacity.');
+            } else {
+                triggerToast('Unable to register. Please try again.');
+            }
+        } finally {
+            setSendingRsvp(false);
         }
     };
 
@@ -137,25 +203,19 @@ export default function Home() {
         setSubmittingMember(true);
 
         const data = {
-            name: memberName,
-            email: memberEmail,
-            phone: memberPhone,
+            name: memberName.trim(),
+            email: memberEmail.trim(),
+            phone: memberPhone.trim(),
             artCategory: memberCategory,
             experience: memberExp,
             bio: memberBio,
             year: new Date().getFullYear().toString(),
-            submittedAt: new Date().toISOString(),
+            submittedAt: serverTimestamp(),
             status: 'pending'
         };
 
         try {
             await createMembership(data);
-            await addDocument('notifications', {
-                type: 'success',
-                title: `New Member Applied: ${memberName}`,
-                time: 'Just Now',
-                read: false
-            });
             triggerToast(`Thank you, ${memberName}! Your membership request has been submitted.`);
             setMemberName('');
             setMemberEmail('');
@@ -197,12 +257,6 @@ export default function Home() {
             </div>
         );
     }
-
-    // Filters for Gallery
-    const filteredGallery = gallery.filter(item => {
-        if (galleryFilter === 'all') return true;
-        return item.category === galleryFilter;
-    });
 
     const isVideoFile = (src: string) => src.endsWith('.mp4') || src.endsWith('.webm') || src.startsWith('data:video');
 
@@ -266,7 +320,7 @@ export default function Home() {
                             </div>
                         )}
 
-                        <h1 dangerouslySetInnerHTML={{ __html: `${hero.title}<br>Takes The <span>${hero.titleHighlight}</span>` }}></h1>
+                        <h1>{hero.title}<br />Takes The <span>{hero.titleHighlight}</span></h1>
                         <p className="hero-description">{hero.description}</p>
 
                         <div className="hero-buttons">
@@ -309,7 +363,7 @@ export default function Home() {
                 <div className="about-grid">
                     <div className="about-intro">
                         <span className="section-tag">{about.tag}</span>
-                        <h2 dangerouslySetInnerHTML={{ __html: about.heading.replace(/(Creativity|Community)/g, '<span>$1</span>') }}></h2>
+                        <h2>{String(about.heading).split(/(Creativity|Community)/g).map((part, index) => index % 2 ? <span key={index}>{part}</span> : part)}</h2>
                         <p>{about.description}</p>
                         <a href={about.buttonLink} className="learn-btn">
                             {about.buttonText} <i className="fas fa-arrow-right"></i>
@@ -442,60 +496,64 @@ export default function Home() {
                     <h2>Moments That Define <span>ArtCircle</span></h2>
                 </div>
 
-                <div className="gallery-filter-bar">
-                    <button className={`filter-btn ${galleryFilter === 'all' ? 'active' : ''}`} onClick={() => setGalleryFilter('all')}>All Works</button>
-                    <button className={`filter-btn ${galleryFilter === 'music' ? 'active' : ''}`} onClick={() => setGalleryFilter('music')}>Music</button>
-                    <button className={`filter-btn ${galleryFilter === 'dance' ? 'active' : ''}`} onClick={() => setGalleryFilter('dance')}>Dance</button>
-                    <button className={`filter-btn ${galleryFilter === 'drama' ? 'active' : ''}`} onClick={() => setGalleryFilter('drama')}>Drama</button>
-                    <button className={`filter-btn ${galleryFilter === 'visual' ? 'active' : ''}`} onClick={() => setGalleryFilter('visual')}>Visual Arts</button>
-                </div>
-
-                <div className="gallery-grid-wrapper" id="gallery-grid-wrapper" style={{ maxHeight: 'none' }}>
-                    <div className="gallery-grid" id="gallery-grid">
-                        {filteredGallery.map((item, index) => (
-                            <div key={item.id} className={`gallery-item ${item.size || ''}`} onClick={() => setLightbox({ open: true, index, list: filteredGallery })}>
-                                {isVideoFile(item.src) ? (
-                                    <video src={item.src} muted playsInline loop style={{ width: '100%', height: '100%', objectFit: 'cover' }}></video>
-                                ) : (
-                                    <img src={item.src} alt={item.title} />
-                                )}
-                                <div className="gallery-item-overlay">
-                                    <span className="gallery-item-cat" style={{ textTransform: 'capitalize' }}>{item.category}</span>
-                                    <h3 className="gallery-item-title">{item.title}</h3>
-                                </div>
-                            </div>
+                {photoCategories.length > 1 && (
+                    <div className="gallery-filter-bar" aria-label="Filter gallery">
+                        <button type="button" className={galleryCategory ? 'filter-btn' : 'filter-btn active'}
+                            aria-pressed={!galleryCategory} onClick={() => setGalleryCategory('')}>All photos</button>
+                        {photoCategories.map(category => (
+                            <button type="button" key={category} className={galleryCategory === category ? 'filter-btn active' : 'filter-btn'}
+                                aria-pressed={galleryCategory === category} onClick={() => setGalleryCategory(category)}>
+                                {galleryCategories[category] || category}
+                            </button>
                         ))}
-                        <div className="gallery-fade-overlay" id="gallery-fade-overlay" style={{ display: 'none' }}></div>
                     </div>
+                )}
+                {showcaseStatus === 'loading' && <p className="showcase-status" role="status">Loading gallery…</p>}
+                {showcaseStatus === 'error' && <p className="showcase-status">The gallery is temporarily unavailable.</p>}
+                {showcaseStatus === 'ready' && !photos.length && <p className="showcase-status">No photos have been published yet.</p>}
+                <div className="gallery-grid">
+                    {visiblePhotos.map((photo, index) => (
+                        <button type="button" className={`gallery-item ${photo.size}`} key={photo.id} onClick={() => setPhotoIndex(index)}>
+                            <img src={photo.src} alt={photo.title || 'Art Circle gallery photo'} loading="lazy" decoding="async" />
+                            {photo.title && <span className="gallery-item-title">{photo.title}</span>}
+                        </button>
+                    ))}
                 </div>
             </section>
 
             {/* COMMITTEE MEMBERS */}
             <section className="team" id="team">
                 <div className="section-header">
-                    <span className="section-tag">OUR TEAM</span>
+                    <span className="section-tag">TOP BOARD</span>
                     <h2>Meet the People Behind <span>ArtCircle</span></h2>
                 </div>
 
-                <div className="team-grid">
-                    {team.filter(t => t.active).sort((a,b) => a.displayOrder - b.displayOrder).map(m => (
-                        <div className="member-card" key={m.id}>
+                {showcaseStatus === 'loading' && <p className="showcase-status" role="status">Loading Top Board…</p>}
+                {showcaseStatus === 'error' && <p className="showcase-status">The Top Board is temporarily unavailable.</p>}
+                {showcaseStatus === 'ready' && !board.length && <p className="showcase-status">No members have been published yet.</p>}
+                <div className="team-grid top-board-grid">
+                    {board.map(member => (
+                        <article className="member-card" key={member.id}>
                             <div className="member-card-img-wrapper">
-                                <img src={m.image} alt={m.name} />
-                                <div className="member-card-overlay">
-                                    <div className="member-socials">
-                                        <a href={m.linkedin || '#'} className="social-icon"><i className="fab fa-linkedin-in"></i></a>
-                                        <a href={m.instagram || '#'} className="social-icon"><i className="fab fa-instagram"></i></a>
-                                        <a href={m.twitter || '#'} className="social-icon"><i className="fab fa-twitter"></i></a>
-                                    </div>
-                                    <button className="view-bio-btn" onClick={() => setManifestoModal({ open: true, member: m })}>Read Bio</button>
-                                </div>
+                                <img src={member.image || '/ASSETS/logos/logo.jpg'} alt={member.image ? member.name : ''} loading="lazy" />
                             </div>
                             <div className="member-card-info">
-                                <h3>{m.name}</h3>
-                                <span className="member-role">{m.role}</span>
+                                <h3>{member.name}</h3>
+                                <p className="member-role">{member.role}</p>
+                                {member.bio && <p className="member-bio">{member.bio}</p>}
+                                <div className="member-socials">
+                                    {[
+                                        [member.linkedin, 'LinkedIn', 'fab fa-linkedin-in'],
+                                        [member.instagram, 'Instagram', 'fab fa-instagram'],
+                                        [member.twitter, 'X', 'fab fa-twitter']
+                                    ].map(([url, label, icon]) => url && url !== '#' && (
+                                        <a key={label} href={url} className="social-icon" aria-label={`${member.name} on ${label}`}>
+                                            <i className={icon} aria-hidden="true" />
+                                        </a>
+                                    ))}
+                                </div>
                             </div>
-                        </div>
+                        </article>
                     ))}
                 </div>
             </section>
@@ -602,12 +660,12 @@ export default function Home() {
                     </div>
                 </div>
                 <div className="footer-bottom">
-                    <p dangerouslySetInnerHTML={{ __html: settings.footerText }}></p>
+                    <p>{settings.footerText}</p>
                 </div>
             </footer>
 
             {/* DRAWERS, MODALS & BACKDROP OVERLAYS */}
-            {(rsvpDrawer.open || membershipDrawer || manifestoModal.open) && (
+            {(rsvpDrawer.open || membershipDrawer) && (
                 <div className="overlay-backdrop active" onClick={handleBackdropClick}></div>
             )}
 
@@ -631,7 +689,7 @@ export default function Home() {
                         <form className="drawer-form" onSubmit={handleRsvpSubmit}>
                             <input type="text" placeholder="Full Name" required value={rsvpName} onChange={e => setRsvpName(e.target.value)} style={{ background: 'rgba(255,255,255,0.05)', color: 'white', padding: '12px', border: '1px solid rgba(255,255,255,0.1)', borderRadius: '8px', width: '100%', marginBottom: '12px' }} />
                             <input type="email" placeholder="Email Address" required value={rsvpEmail} onChange={e => setRsvpEmail(e.target.value)} style={{ background: 'rgba(255,255,255,0.05)', color: 'white', padding: '12px', border: '1px solid rgba(255,255,255,0.1)', borderRadius: '8px', width: '100%', marginBottom: '16px' }} />
-                            <button type="submit" className="btn-primary" style={{ width: '100%', padding: '12px', borderRadius: '8px' }}>Complete RSVP</button>
+                            <button type="submit" disabled={sendingRsvp} className="btn-primary" style={{ width: '100%', padding: '12px', borderRadius: '8px' }}>{sendingRsvp ? 'Registering…' : 'Complete RSVP'}</button>
                         </form>
                     </div>
                 )}
@@ -671,41 +729,11 @@ export default function Home() {
                 </div>
             </div>
 
-            {/* Team Manifesto Modal */}
-            <div className={`premium-modal ${manifestoModal.open ? 'active' : ''}`} style={{ display: manifestoModal.open ? 'block' : 'none' }}>
-                <button className="modal-close" onClick={() => setManifestoModal({ open: false, member: null })}><i className="fas fa-xmark"></i></button>
-                {manifestoModal.member && (
-                    <div className="modal-body">
-                        <img src={manifestoModal.member.image} alt={manifestoModal.member.name} className="modal-img" style={{ width: '100%', height: '220px', objectFit: 'cover', borderRadius: '14px', marginBottom: '16px', border: '1.5px solid var(--gold)' }} />
-                        <h4 className="modal-name" style={{ fontFamily: 'Outfit', fontSize: '1.4rem', color: '#fff' }}>{manifestoModal.member.name}</h4>
-                        <span className="modal-role" style={{ color: 'var(--gold)', fontSize: '0.8rem', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '1px' }}>{manifestoModal.member.role}</span>
-                        <p className="modal-bio" style={{ color: 'rgba(255,255,255,0.7)', lineHeight: 1.6, marginTop: '14px', fontStyle: 'italic' }}>"{manifestoModal.member.bio}"</p>
-                    </div>
-                )}
-            </div>
-
-            {/* Lightbox for Gallery */}
-            {lightbox.open && lightbox.list.length > 0 && (
-                <div className="premium-lightbox active">
-                    <button className="lightbox-close" onClick={() => setLightbox({ open: false, index: 0, list: [] })}><i className="fas fa-xmark"></i></button>
-                    <button className="lightbox-btn lightbox-prev" onClick={() => setLightbox(prev => ({ ...prev, index: (prev.index - 1 + prev.list.length) % prev.list.length }))}><i className="fas fa-chevron-left"></i></button>
-                    
-                    <div className="lightbox-content-wrapper">
-                        {isVideoFile(lightbox.list[lightbox.index].src) ? (
-                            <video src={lightbox.list[lightbox.index].src} controls autoPlay muted playsInline className="lightbox-img"></video>
-                        ) : (
-                            <img src={lightbox.list[lightbox.index].src} alt={lightbox.list[lightbox.index].title} className="lightbox-img" />
-                        )}
-                    </div>
-                    
-                    <button className="lightbox-btn lightbox-next" onClick={() => setLightbox(prev => ({ ...prev, index: (prev.index + 1) % prev.list.length }))}><i className="fas fa-chevron-right"></i></button>
-                    
-                    <div className="lightbox-caption">
-                        <h4 className="lightbox-title">{lightbox.list[lightbox.index].title}</h4>
-                        <span className="lightbox-category" style={{ textTransform: 'capitalize' }}>{lightbox.list[lightbox.index].category}</span>
-                        <p style={{ color: 'rgba(255,255,255,0.6)', marginTop: '8px', fontSize: '0.9rem', lineHeight: 1.5 }}>{lightbox.list[lightbox.index].desc}</p>
-                    </div>
-                </div>
+            {activePhoto && photoIndex !== null && (
+                <GalleryLightbox photo={activePhoto} position={photoIndex + 1} total={visiblePhotos.length}
+                    onClose={() => setPhotoIndex(null)}
+                    onMove={direction => setPhotoIndex(index => (index === null ? null :
+                        (index + direction + visiblePhotos.length) % visiblePhotos.length))} />
             )}
 
             {/* Toast System */}

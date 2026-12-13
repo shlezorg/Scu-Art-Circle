@@ -33,7 +33,7 @@
 .member-card-img-wrapper {
     position: relative;
     width: 100%;
-    height: 340px;
+    height: clamp(225px, 27vw, 340px);
     overflow: hidden;
     background: #000;
 }
@@ -50,36 +50,16 @@
     opacity: 0.75;
 }
 
-/* Social and Bio Overlays */
-.member-card-overlay {
-    position: absolute;
-    inset: 0;
-    background: rgba(17, 17, 17, 0.45);
-    backdrop-filter: blur(8px);
-    -webkit-backdrop-filter: blur(8px);
-    display: flex;
-    flex-direction: column;
-    justify-content: center;
-    align-items: center;
-    gap: 20px;
-    opacity: 0;
-    transition: opacity 0.4s cubic-bezier(0.16, 1, 0.3, 1);
-    z-index: 2;
-}
-
-.member-card:hover .member-card-overlay {
-    opacity: 1;
-}
-
 .member-socials {
     display: flex;
-    gap: 15px;
-    transform: translateY(15px);
-    transition: transform 0.4s cubic-bezier(0.16, 1, 0.3, 1);
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 8px;
+    margin-top: 12px;
 }
 
-.member-card:hover .member-socials {
-    transform: translateY(0);
+.member-socials:empty {
+    display: none;
 }
 
 .social-icon {
@@ -101,32 +81,6 @@
     background: var(--primary);
     color: black;
     transform: scale(1.1);
-}
-
-.view-bio-btn {
-    background: transparent;
-    border: 2px solid white;
-    color: white;
-    padding: 12px 24px;
-    border-radius: 50px;
-    font-weight: 600;
-    cursor: pointer;
-    font-size: 0.85rem;
-    text-transform: uppercase;
-    letter-spacing: 1.5px;
-    font-family: var(--font-editorial);
-    transform: translateY(15px);
-    transition: transform 0.4s cubic-bezier(0.16, 1, 0.3, 1) 0.05s, background 0.3s, border-color 0.3s;
-}
-
-.member-card:hover .view-bio-btn {
-    transform: translateY(0);
-}
-
-.view-bio-btn:hover {
-    background: var(--primary);
-    border-color: var(--primary);
-    color: black;
 }
 
 .member-card-info {
@@ -153,4 +107,14 @@
     text-transform: uppercase;
     letter-spacing: 1.5px;
     font-family: var(--font-editorial);
+}
+.team-grid.top-board-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 225px), 300px));
+  justify-content: center;
+}
+
+.member-bio {
+    margin-top: 12px;
+    color: var(--text);
+    line-height: 1.6;
 }

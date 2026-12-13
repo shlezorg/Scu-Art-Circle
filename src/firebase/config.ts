@@ -1,8 +1,8 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
-import { getAuth } from 'firebase/auth';
-import { getFirestore } from 'firebase/firestore';
-import { getStorage } from 'firebase/storage';
-import { getAnalytics, isSupported } from 'firebase/analytics';
+import { connectAuthEmulator, getAuth } from 'firebase/auth';
+import { connectFirestoreEmulator, getFirestore } from 'firebase/firestore';
+import { connectStorageEmulator, getStorage } from 'firebase/storage';
+import { connectFunctionsEmulator, getFunctions } from 'firebase/functions';
 
 const firebaseConfig = {
   apiKey: "AIzaSyA4STS3Z29JKrZorkv_sGw_nvNnNYm4ars",
@@ -15,19 +15,24 @@ const firebaseConfig = {
 };
 
 // Initialize Firebase
-const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApp();
+const useEmulators = import.meta.env.DEV && import.meta.env.VITE_FIREBASE_EMULATORS === 'true';
+const app = getApps().length ? getApp() : initializeApp(useEmulators ? {
+  apiKey: 'demo-art-circle',
+  authDomain: 'demo-art-circle.firebaseapp.com',
+  projectId: 'demo-art-circle',
+  storageBucket: 'demo-art-circle.appspot.com',
+  appId: 'demo-art-circle'
+} : firebaseConfig);
 
 export const auth = getAuth(app);
 export const db = getFirestore(app);
 export const storage = getStorage(app);
 
-// Initialize Analytics conditionally (safeguards SSR or environments without window/document)
-export const analytics = typeof window !== 'undefined' 
-  ? isSupported().then(yes => yes ? getAnalytics(app) : null) 
-  : Promise.resolve(null);
+export const functions = getFunctions(app);
 
-// Determine connection mode: Default to false (Live Firebase) to connect to Live Firebase,
-// can be set to 'true' via localStorage to run in Local Simulator.
-export const useLocalMode = localStorage.getItem('scu_force_local_mode') === 'true';
-
-export default app;
+if (useEmulators) {
+  connectAuthEmulator(auth, 'http://127.0.0.1:9099', { disableWarnings: true });
+  connectFirestoreEmulator(db, '127.0.0.1', 8080);
+  connectStorageEmulator(storage, '127.0.0.1', 9199);
+  connectFunctionsEmulator(functions, '127.0.0.1', 5001);
+}

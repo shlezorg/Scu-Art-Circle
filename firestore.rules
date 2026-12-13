@@ -1,121 +1,128 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    
-    // Helper functions for session authorization
-    function isAuthenticated() {
-      return request.auth != null;
-    }
-    
-    function getUserData() {
+    function profile() {
       return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
     }
-    
-    function hasRole(role) {
-      return isAuthenticated() && getUserData().role == role;
+    function roleIn(roles) {
+      return request.auth != null && profile().role in roles;
     }
-    
-    function isSuperAdmin() {
-      return hasRole('Super Admin');
+    function superAdmin() {
+      return roleIn(['Super Admin']);
     }
-    
-    function isAdmin() {
-      return hasRole('Super Admin') || hasRole('Admin');
+    function admin() {
+      return roleIn(['Super Admin', 'Admin']);
     }
-    
-    function isEditor() {
-      return hasRole('Super Admin') || hasRole('Admin') || hasRole('Editor');
+    function staff() {
+      return roleIn(['Super Admin', 'Admin', 'Editor', 'Event Manager', 'Gallery Manager']);
     }
-    
-    function isEventManager() {
-      return hasRole('Super Admin') || hasRole('Admin') || hasRole('Event Manager');
+    function editor() {
+      return roleIn(['Super Admin', 'Admin', 'Editor']);
     }
-    
-    function isGalleryManager() {
-      return hasRole('Super Admin') || hasRole('Admin') || hasRole('Gallery Manager');
+    function eventsStaff() {
+      return roleIn(['Super Admin', 'Admin', 'Event Manager']);
+    }
+    function galleryStaff() {
+      return roleIn(['Super Admin', 'Admin', 'Editor', 'Gallery Manager']);
+    }
+    function changesOnly(fields) {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(fields);
+    }
+    function bounded(value, min, max) {
+      return value is string && value.size() >= min && value.size() <= max;
+    }
+    function validEmail(value) {
+      return bounded(value, 3, 254) && value.matches('^[^ @]+@[^ @]+[.][^ @]+$');
     }
 
-    // 1. Admins collection permissions (code references 'users' collection)
-    match /users/{adminId} {
-      allow read: if isAuthenticated();
-      allow write: if isSuperAdmin();
+    match /users/{uid} {
+      allow get: if request.auth != null && (request.auth.uid == uid || superAdmin());
+      allow list: if superAdmin();
+      allow update: if request.auth != null && request.auth.uid == uid && staff()
+        && changesOnly(['name']) && bounded(request.resource.data.name, 1, 100);
     }
-    
-    // 2. Settings singleton properties
-    match /settings/{docId} {
+
+    match /settings/singleton {
       allow read: if true;
-      allow write: if isSuperAdmin();
+      allow create, update: if superAdmin();
     }
-    
-    // 3. Hero & About singletons
-    match /hero/{docId} {
+    match /hero/singleton {
       allow read: if true;
-      allow write: if isEditor();
+      allow create, update: if editor();
     }
-    
-    match /about/{docId} {
+    match /about/singleton {
       allow read: if true;
-      allow write: if isEditor();
+      allow create, update: if editor();
     }
 
-    // 4. Categories
-    match /categories/{catId} {
-      allow read: if true;
-      allow write: if isEditor() || isEventManager();
+    match /categories/{id} {
+      allow read: if staff() || resource.data.enabled == true;
+      allow write: if editor() || eventsStaff();
+    }
+    match /events/{id} {
+      allow read: if eventsStaff() || resource.data.status == 'published';
+      allow write: if eventsStaff();
+    }
+    match /gallery/{id} {
+      allow read: if galleryStaff();
+      allow write: if galleryStaff();
+    }
+    match /files/{id} {
+      allow read, write: if galleryStaff();
+    }
+    match /team/{id} {
+      allow read, write: if admin();
+    }
+    match /announcements/{id} {
+      allow read: if editor() || resource.data.status == 'published';
+      allow write: if editor();
     }
 
-    // 5. Events
-    match /events/{eventId} {
-      allow read: if true;
-      allow write: if isEventManager();
+    match /memberships/{id} {
+      allow create: if request.resource.data.keys().hasOnly([
+          'name', 'email', 'phone', 'artCategory', 'experience', 'bio', 'year', 'submittedAt', 'status'
+        ]) &&
+        bounded(request.resource.data.name, 1, 120) &&
+        validEmail(request.resource.data.email) &&
+        bounded(request.resource.data.phone, 0, 40) &&
+        bounded(request.resource.data.artCategory, 1, 150) &&
+        bounded(request.resource.data.experience, 0, 150) &&
+        bounded(request.resource.data.bio, 0, 2000) &&
+        bounded(request.resource.data.year, 4, 4) &&
+        request.resource.data.submittedAt == request.time &&
+        request.resource.data.status == 'pending';
+      allow read, delete: if admin();
+      allow update: if admin() && changesOnly(['status']) &&
+        request.resource.data.status in ['pending', 'approved', 'rejected'];
     }
-
-    // 6. Gallery Masonry
-    match /gallery/{imageId} {
-      allow read: if true;
-      allow write: if isEditor() || isGalleryManager();
+    match /contactMessages/{id} {
+      allow create: if request.resource.data.keys().hasOnly(['name', 'email', 'message', 'submittedAt', 'read', 'attachments']) &&
+        bounded(request.resource.data.name, 1, 120) &&
+        validEmail(request.resource.data.email) &&
+        bounded(request.resource.data.message, 1, 3000) &&
+        request.resource.data.submittedAt == request.time &&
+        request.resource.data.read == false &&
+        request.resource.data.attachments == [];
+      allow read, delete: if admin();
+      allow update: if admin() && changesOnly(['read']) && request.resource.data.read is bool;
     }
-
-    // 7. Team committee directory
-    match /team/{memberId} {
-      allow read: if true;
-      allow write: if isAdmin();
+    match /rsvpRegistrations/{id} {
+      allow read: if eventsStaff();
     }
-
-    // 8. Announcements notices
-    match /announcements/{annId} {
-      allow read: if true;
-      allow write: if isEditor();
+    match /notifications/{id} {
+      allow read: if admin();
+      allow update: if admin() && changesOnly(['read']) && request.resource.data.read == true;
     }
-
-    // 9. Membership Applications Submissions
-    match /memberships/{memberId} {
-      allow create: if true;
-      allow read, update, delete: if isAdmin();
-    }
-
-    // 10. Contact messages inbox inquiries (code references 'contactMessages' collection)
-    match /contactMessages/{msgId} {
-      allow create: if true;
-      allow read, update, delete: if isAdmin();
-    }
-
-    // 11. Event RSVP registries
-    match /rsvpRegistrations/{rsvpId} {
-      allow create: if true;
-      allow read, update, delete: if isEventManager();
-    }
-
-    // 12. System Notifications Audit
-    match /notifications/{notifId} {
-      allow create: if true;
-      allow read, update, delete: if isAdmin();
-    }
-
-    // 13. System Activity audit logs (code references 'activityLogs' collection)
-    match /activityLogs/{logId} {
-      allow read: if isAdmin();
-      allow write: if isAuthenticated();
+    match /activityLogs/{id} {
+      allow read: if admin();
+      allow delete: if superAdmin();
+      allow create: if staff() &&
+        request.resource.data.keys().hasOnly(['actorUid', 'user', 'role', 'action', 'time']) &&
+        request.resource.data.actorUid == request.auth.uid &&
+        bounded(request.resource.data.user, 1, 100) &&
+        request.resource.data.role == profile().role &&
+        bounded(request.resource.data.action, 1, 500) &&
+        request.resource.data.time == request.time;
     }
   }
 }

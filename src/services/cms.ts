@@ -1,11 +1,15 @@
 import { 
   getDocument, 
-  setDocument, 
+  setDocument,
+  createDocument, 
   addDocument, 
   updateDocument, 
   deleteDocument,
-  getCollectionData
+  getCollectionData,
+  serverTimestamp
 } from '../firebase/firestore';
+import { auth } from '../firebase/config';
+import { manageAdmin } from './adminApi';
 
 // --------------------------------------------------------------------------
 // 1. HERO SECTION (SINGLETON)
@@ -48,7 +52,7 @@ export async function fetchCategories() {
 }
 
 export async function createCategory(id: string, data: any) {
-  await setDocument('categories', id, data);
+  await createDocument('categories', id, data);
 }
 
 export async function editCategory(id: string, data: any) {
@@ -67,7 +71,7 @@ export async function fetchEvents() {
 }
 
 export async function createEvent(id: string, data: any) {
-  await setDocument('events', id, data);
+  await createDocument('events', id, data);
 }
 
 export async function editEvent(id: string, data: any) {
@@ -176,12 +180,12 @@ export async function fetchAdmins() {
   return await getCollectionData('users');
 }
 
-export async function registerAdmin(uid: string, data: any) {
-  await setDocument('users', uid, data);
+export async function registerAdmin(data: Record<string, unknown>) {
+  await manageAdmin({ ...data, action: 'create' });
 }
 
 export async function removeAdmin(uid: string) {
-  await deleteDocument('users', uid);
+  await manageAdmin({ action: 'remove', uid });
 }
 
 // --------------------------------------------------------------------------
@@ -196,7 +200,8 @@ export async function addActivityLog(user: string, role: string, action: string)
     user,
     role,
     action,
-    time: new Date().toLocaleTimeString() + " " + new Date().toLocaleDateString()
+    actorUid: auth.currentUser?.uid,
+    time: serverTimestamp()
   };
   return await addDocument('activityLogs', log);
 }
@@ -206,3 +211,4 @@ export async function clearAllActivityLogs(logsList: any[]) {
     await deleteDocument('activityLogs', log.id);
   }
 }
+
