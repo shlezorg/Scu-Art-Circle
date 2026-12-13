@@ -1,6 +1,9 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useFirestoreDoc, useFirestoreCollection } from '../hooks/useFirestore';
-import { addDocument } from '../firebase/firestore';
+import { serverTimestamp } from '../firebase/firestore';
+import { getShowcase, submitRsvp } from '../services/adminApi';
+import type { BoardMember, ShowcasePhoto } from '../services/adminApi';
+import { DEFAULT_ABOUT, DEFAULT_HERO, DEFAULT_SETTINGS } from '../data/siteDefaults';
 import { createContactMessage, createMembership } from '../services/cms';
 
 // CSS Imports
@@ -19,13 +22,30 @@ export default function Home() {
     // ----------------------------------------------------------------------
     // DATABASE BINDINGS
     // ----------------------------------------------------------------------
-    const [settings, loadingSettings] = useFirestoreDoc('settings', 'singleton');
-    const [hero, loadingHero] = useFirestoreDoc('hero', 'singleton');
-    const [about, loadingAbout] = useFirestoreDoc('about', 'singleton');
-    const [categories] = useFirestoreCollection('categories');
-    const [events] = useFirestoreCollection('events');
-    const [gallery] = useFirestoreCollection('gallery');
-    const [team] = useFirestoreCollection('team');
+    const [savedSettings, loadingSettings] = useFirestoreDoc('settings', 'singleton');
+    const [savedHero, loadingHero] = useFirestoreDoc('hero', 'singleton');
+    const [savedAbout, loadingAbout] = useFirestoreDoc('about', 'singleton');
+    const [categories] = useFirestoreCollection('categories', true, 'enabled', true);
+    const [events] = useFirestoreCollection('events', true, 'status', 'published');
+    const settings = { ...DEFAULT_SETTINGS, ...savedSettings };
+    const hero = { ...DEFAULT_HERO, ...savedHero };
+    const about = { ...DEFAULT_ABOUT, ...savedAbout };
+    const [featuredPhoto, setFeaturedPhoto] = useState<ShowcasePhoto | null>(null);
+    const [board, setBoard] = useState<BoardMember[]>([]);
+    const [showcaseError, setShowcaseError] = useState(false);
+
+    useEffect(() => {
+        let active = true;
+        getShowcase().then(data => {
+            if (active) {
+                setFeaturedPhoto(data.photo);
+                setBoard(data.board);
+            }
+        }, () => {
+            if (active) setShowcaseError(true);
+        });
+        return () => { active = false; };
+    }, []);
 
     // ----------------------------------------------------------------------
     // COMPONENT INTERACTIVE STATES
@@ -37,9 +57,8 @@ export default function Home() {
     // Modals, Drawers & Lightboxes
     const [rsvpDrawer, setRsvpDrawer] = useState<{ open: boolean; event: any }>({ open: false, event: null });
     const [membershipDrawer, setMembershipDrawer] = useState(false);
-    const [lightbox, setLightbox] = useState<{ open: boolean; index: number; list: any[] }>({ open: false, index: 0, list: [] });
+    const [photoOpen, setPhotoOpen] = useState(false);
     const [manifestoModal, setManifestoModal] = useState<{ open: boolean; member: any }>({ open: false, member: null });
-    const [galleryFilter, setGalleryFilter] = useState('all');
 
     // Contact Form State
     const [contactName, setContactName] = useState('');
@@ -50,6 +69,7 @@ export default function Home() {
     // RSVP Form State
     const [rsvpName, setRsvpName] = useState('');
     const [rsvpEmail, setRsvpEmail] = useState('');
+    const [sendingRsvp, setSendingRsvp] = useState(false);
 
     // Membership Form State
     const [memberName, setMemberName] = useState('');
@@ -82,22 +102,16 @@ export default function Home() {
         setSendingContact(true);
 
         const data = {
-            name: contactName,
-            email: contactEmail,
-            message: contactMsg,
-            submittedAt: new Date().toISOString(),
+            name: contactName.trim(),
+            email: contactEmail.trim(),
+            message: contactMsg.trim(),
+            submittedAt: serverTimestamp(),
             read: false,
             attachments: []
         };
 
         try {
             await createContactMessage(data);
-            await addDocument('notifications', {
-                type: 'warning',
-                title: `New contact message from ${contactName}`,
-                time: 'Just Now',
-                read: false
-            });
             triggerToast(`Thank you, ${contactName}! Your message has been sent successfully.`);
             setContactName('');
             setContactEmail('');
@@ -114,21 +128,24 @@ export default function Home() {
         const event = rsvpDrawer.event;
         if (!event) return;
 
-        const data = {
-            name: rsvpName,
-            email: rsvpEmail,
-            eventId: event.id,
-            submittedAt: new Date().toISOString()
-        };
-
+        setSendingRsvp(true);
         try {
-            await addDocument('rsvpRegistrations', data);
-            triggerToast(`Congratulations ${rsvpName}! You are registered for ${event.title}.`);
+            await submitRsvp(event.id, rsvpName.trim(), rsvpEmail.trim());
+            triggerToast(`You are registered for ${event.title}.`);
             setRsvpName('');
             setRsvpEmail('');
             setRsvpDrawer({ open: false, event: null });
-        } catch (err) {
-            triggerToast('Failed to register. Please try again.');
+        } catch (error) {
+            const code = (error as { code?: string }).code;
+            if (code === 'functions/already-exists') {
+                triggerToast('This email is already registered for the event.');
+            } else if (code === 'functions/resource-exhausted') {
+                triggerToast('This event has reached capacity.');
+            } else {
+                triggerToast('Unable to register. Please try again.');
+            }
+        } finally {
+            setSendingRsvp(false);
         }
     };
 
@@ -137,25 +154,19 @@ export default function Home() {
         setSubmittingMember(true);
 
         const data = {
-            name: memberName,
-            email: memberEmail,
-            phone: memberPhone,
+            name: memberName.trim(),
+            email: memberEmail.trim(),
+            phone: memberPhone.trim(),
             artCategory: memberCategory,
             experience: memberExp,
             bio: memberBio,
             year: new Date().getFullYear().toString(),
-            submittedAt: new Date().toISOString(),
+            submittedAt: serverTimestamp(),
             status: 'pending'
         };
 
         try {
             await createMembership(data);
-            await addDocument('notifications', {
-                type: 'success',
-                title: `New Member Applied: ${memberName}`,
-                time: 'Just Now',
-                read: false
-            });
             triggerToast(`Thank you, ${memberName}! Your membership request has been submitted.`);
             setMemberName('');
             setMemberEmail('');
@@ -197,12 +208,6 @@ export default function Home() {
             </div>
         );
     }
-
-    // Filters for Gallery
-    const filteredGallery = gallery.filter(item => {
-        if (galleryFilter === 'all') return true;
-        return item.category === galleryFilter;
-    });
 
     const isVideoFile = (src: string) => src.endsWith('.mp4') || src.endsWith('.webm') || src.startsWith('data:video');
 
@@ -266,7 +271,7 @@ export default function Home() {
                             </div>
                         )}
 
-                        <h1 dangerouslySetInnerHTML={{ __html: `${hero.title}<br>Takes The <span>${hero.titleHighlight}</span>` }}></h1>
+                        <h1>{hero.title}<br />Takes The <span>{hero.titleHighlight}</span></h1>
                         <p className="hero-description">{hero.description}</p>
 
                         <div className="hero-buttons">
@@ -309,7 +314,7 @@ export default function Home() {
                 <div className="about-grid">
                     <div className="about-intro">
                         <span className="section-tag">{about.tag}</span>
-                        <h2 dangerouslySetInnerHTML={{ __html: about.heading.replace(/(Creativity|Community)/g, '<span>$1</span>') }}></h2>
+                        <h2>{String(about.heading).split(/(Creativity|Community)/g).map((part, index) => index % 2 ? <span key={index}>{part}</span> : part)}</h2>
                         <p>{about.description}</p>
                         <a href={about.buttonLink} className="learn-btn">
                             {about.buttonText} <i className="fas fa-arrow-right"></i>
@@ -442,46 +447,28 @@ export default function Home() {
                     <h2>Moments That Define <span>ArtCircle</span></h2>
                 </div>
 
-                <div className="gallery-filter-bar">
-                    <button className={`filter-btn ${galleryFilter === 'all' ? 'active' : ''}`} onClick={() => setGalleryFilter('all')}>All Works</button>
-                    <button className={`filter-btn ${galleryFilter === 'music' ? 'active' : ''}`} onClick={() => setGalleryFilter('music')}>Music</button>
-                    <button className={`filter-btn ${galleryFilter === 'dance' ? 'active' : ''}`} onClick={() => setGalleryFilter('dance')}>Dance</button>
-                    <button className={`filter-btn ${galleryFilter === 'drama' ? 'active' : ''}`} onClick={() => setGalleryFilter('drama')}>Drama</button>
-                    <button className={`filter-btn ${galleryFilter === 'visual' ? 'active' : ''}`} onClick={() => setGalleryFilter('visual')}>Visual Arts</button>
-                </div>
-
-                <div className="gallery-grid-wrapper" id="gallery-grid-wrapper" style={{ maxHeight: 'none' }}>
-                    <div className="gallery-grid" id="gallery-grid">
-                        {filteredGallery.map((item, index) => (
-                            <div key={item.id} className={`gallery-item ${item.size || ''}`} onClick={() => setLightbox({ open: true, index, list: filteredGallery })}>
-                                {isVideoFile(item.src) ? (
-                                    <video src={item.src} muted playsInline loop style={{ width: '100%', height: '100%', objectFit: 'cover' }}></video>
-                                ) : (
-                                    <img src={item.src} alt={item.title} />
-                                )}
-                                <div className="gallery-item-overlay">
-                                    <span className="gallery-item-cat" style={{ textTransform: 'capitalize' }}>{item.category}</span>
-                                    <h3 className="gallery-item-title">{item.title}</h3>
-                                </div>
-                            </div>
-                        ))}
-                        <div className="gallery-fade-overlay" id="gallery-fade-overlay" style={{ display: 'none' }}></div>
-                    </div>
-                </div>
+                {featuredPhoto && (
+                    <button className="gallery-featured" onClick={() => setPhotoOpen(true)}>
+                        <img src={featuredPhoto.src} alt={featuredPhoto.title} loading="lazy" />
+                        <span>{featuredPhoto.title}</span>
+                    </button>
+                )}
+                {showcaseError && <p className="showcase-status">The gallery is temporarily unavailable.</p>}
             </section>
 
             {/* COMMITTEE MEMBERS */}
             <section className="team" id="team">
                 <div className="section-header">
-                    <span className="section-tag">OUR TEAM</span>
+                    <span className="section-tag">TOP BOARD</span>
                     <h2>Meet the People Behind <span>ArtCircle</span></h2>
                 </div>
 
-                <div className="team-grid">
-                    {team.filter(t => t.active).sort((a,b) => a.displayOrder - b.displayOrder).map(m => (
+                {showcaseError && <p className="showcase-status">The Top Board is temporarily unavailable.</p>}
+                <div className="team-grid top-board-grid">
+                    {board.map(m => (
                         <div className="member-card" key={m.id}>
                             <div className="member-card-img-wrapper">
-                                <img src={m.image} alt={m.name} />
+                                <img src={m.image || '/ASSETS/logos/logo.jpg'} alt={m.name} loading="lazy" />
                                 <div className="member-card-overlay">
                                     <div className="member-socials">
                                         <a href={m.linkedin || '#'} className="social-icon"><i className="fab fa-linkedin-in"></i></a>
@@ -602,7 +589,7 @@ export default function Home() {
                     </div>
                 </div>
                 <div className="footer-bottom">
-                    <p dangerouslySetInnerHTML={{ __html: settings.footerText }}></p>
+                    <p>{settings.footerText}</p>
                 </div>
             </footer>
 
@@ -631,7 +618,7 @@ export default function Home() {
                         <form className="drawer-form" onSubmit={handleRsvpSubmit}>
                             <input type="text" placeholder="Full Name" required value={rsvpName} onChange={e => setRsvpName(e.target.value)} style={{ background: 'rgba(255,255,255,0.05)', color: 'white', padding: '12px', border: '1px solid rgba(255,255,255,0.1)', borderRadius: '8px', width: '100%', marginBottom: '12px' }} />
                             <input type="email" placeholder="Email Address" required value={rsvpEmail} onChange={e => setRsvpEmail(e.target.value)} style={{ background: 'rgba(255,255,255,0.05)', color: 'white', padding: '12px', border: '1px solid rgba(255,255,255,0.1)', borderRadius: '8px', width: '100%', marginBottom: '16px' }} />
-                            <button type="submit" className="btn-primary" style={{ width: '100%', padding: '12px', borderRadius: '8px' }}>Complete RSVP</button>
+                            <button type="submit" disabled={sendingRsvp} className="btn-primary" style={{ width: '100%', padding: '12px', borderRadius: '8px' }}>{sendingRsvp ? 'Registering…' : 'Complete RSVP'}</button>
                         </form>
                     </div>
                 )}
@@ -684,26 +671,16 @@ export default function Home() {
                 )}
             </div>
 
-            {/* Lightbox for Gallery */}
-            {lightbox.open && lightbox.list.length > 0 && (
-                <div className="premium-lightbox active">
-                    <button className="lightbox-close" onClick={() => setLightbox({ open: false, index: 0, list: [] })}><i className="fas fa-xmark"></i></button>
-                    <button className="lightbox-btn lightbox-prev" onClick={() => setLightbox(prev => ({ ...prev, index: (prev.index - 1 + prev.list.length) % prev.list.length }))}><i className="fas fa-chevron-left"></i></button>
-                    
-                    <div className="lightbox-content-wrapper">
-                        {isVideoFile(lightbox.list[lightbox.index].src) ? (
-                            <video src={lightbox.list[lightbox.index].src} controls autoPlay muted playsInline className="lightbox-img"></video>
-                        ) : (
-                            <img src={lightbox.list[lightbox.index].src} alt={lightbox.list[lightbox.index].title} className="lightbox-img" />
-                        )}
+            {photoOpen && featuredPhoto && (
+                <div className="premium-lightbox active" role="dialog" aria-modal="true" aria-label="Featured gallery photo"
+                    onClick={() => setPhotoOpen(false)} onKeyDown={event => { if (event.key === 'Escape') setPhotoOpen(false); }}>
+                    <button className="lightbox-close" aria-label="Close photo" autoFocus onClick={() => setPhotoOpen(false)}><i className="fas fa-xmark"></i></button>
+                    <div className="lightbox-content-wrapper" onClick={event => event.stopPropagation()}>
+                        <img src={featuredPhoto.src} alt={featuredPhoto.title} className="lightbox-img" />
                     </div>
-                    
-                    <button className="lightbox-btn lightbox-next" onClick={() => setLightbox(prev => ({ ...prev, index: (prev.index + 1) % prev.list.length }))}><i className="fas fa-chevron-right"></i></button>
-                    
                     <div className="lightbox-caption">
-                        <h4 className="lightbox-title">{lightbox.list[lightbox.index].title}</h4>
-                        <span className="lightbox-category" style={{ textTransform: 'capitalize' }}>{lightbox.list[lightbox.index].category}</span>
-                        <p style={{ color: 'rgba(255,255,255,0.6)', marginTop: '8px', fontSize: '0.9rem', lineHeight: 1.5 }}>{lightbox.list[lightbox.index].desc}</p>
+                        <h4 className="lightbox-title">{featuredPhoto.title}</h4>
+                        <p>{featuredPhoto.desc}</p>
                     </div>
                 </div>
             )}

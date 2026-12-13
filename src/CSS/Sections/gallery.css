@@ -217,3 +217,35 @@
 .show-more-btn.expanded i {
     transform: rotate(180deg);
 }
+.gallery-featured {
+  position: relative;
+  display: block;
+  width: min(100%, 820px);
+  margin: 0 auto;
+  overflow: hidden;
+  padding: 0;
+  border: 1px solid rgba(216, 177, 92, .36);
+  border-radius: 18px;
+  background: #13100c;
+  color: white;
+  cursor: zoom-in;
+}
+
+.gallery-featured img {
+  display: block;
+  width: 100%;
+  max-height: min(68vh, 680px);
+  object-fit: contain;
+}
+
+.gallery-featured span {
+  display: block;
+  padding: 12px 18px;
+  font-family: Outfit, sans-serif;
+  text-align: left;
+}
+
+.showcase-status {
+  text-align: center;
+  color: #d9d2c2;
+}

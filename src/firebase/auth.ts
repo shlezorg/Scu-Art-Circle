@@ -1,57 +1,27 @@
-import { 
-  signInWithEmailAndPassword, 
-  signOut, 
-  sendPasswordResetEmail, 
-  onAuthStateChanged,
-  updatePassword,
-  updateEmail
+import {
+  browserLocalPersistence, browserSessionPersistence, setPersistence,
+  signInWithEmailAndPassword, signOut, onAuthStateChanged,
+  EmailAuthProvider, reauthenticateWithCredential, updatePassword
 } from 'firebase/auth';
 import type { User } from 'firebase/auth';
 import { auth } from './config';
 
-/**
- * Sign in an administrator using email and password.
- */
-export async function signInAdmin(email: string, pass: string): Promise<User> {
-  const userCredential = await signInWithEmailAndPassword(auth, email, pass);
-  return userCredential.user;
+export function subscribeAuthState(receive: (user: User | null) => void) {
+  return onAuthStateChanged(auth, receive);
 }
 
-/**
- * Sign out the current administrator.
- */
-export async function signOutAdmin(): Promise<void> {
-  await signOut(auth);
+export async function signInAdmin(email: string, password: string, remember: boolean) {
+  await setPersistence(auth, remember ? browserLocalPersistence : browserSessionPersistence);
+  return signInWithEmailAndPassword(auth, email.trim(), password);
 }
 
-/**
- * Send a password recovery link to the given administrator email.
- */
-export async function sendPasswordRecovery(email: string): Promise<void> {
-  await sendPasswordResetEmail(auth, email);
+export function signOutAdmin() {
+  return signOut(auth);
 }
 
-/**
- * Update the logged-in administrator's password credentials.
- */
-export async function changeAdminPassword(newPassword: string): Promise<void> {
-  const currentUser = auth.currentUser;
-  if (!currentUser) throw new Error('AuthError: No active user session.');
-  await updatePassword(currentUser, newPassword);
-}
-
-/**
- * Update the logged-in administrator's email profile.
- */
-export async function changeAdminEmail(newEmail: string): Promise<void> {
-  const currentUser = auth.currentUser;
-  if (!currentUser) throw new Error('AuthError: No active user session.');
-  await updateEmail(currentUser, newEmail);
-}
-
-/**
- * Subscribe to authentication state changes.
- */
-export function subscribeAuthState(callback: (user: User | null) => void) {
-  return onAuthStateChanged(auth, callback);
+export async function changePassword(current: string, next: string) {
+  const user = auth.currentUser;
+  if (!user?.email) throw new Error('Sign in again to change your password.');
+  await reauthenticateWithCredential(user, EmailAuthProvider.credential(user.email, current));
+  await updatePassword(user, next);
 }
