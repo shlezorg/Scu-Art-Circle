@@ -36,11 +36,8 @@ export async function getShowcase(): Promise<HomepageShowcase> {
     try {
       return (await request()).data;
     } catch {
-      const [{ gallerySeed, boardSeed }, { selectPhotos, selectBoard }] = await Promise.all([
-        import('../../functions/showcaseSeed.js'),
-        import('../../functions/showcase.js')
-      ]);
-      return { photos: selectPhotos(gallerySeed), board: selectBoard(boardSeed), preview: true };
+      const { getBundledShowcase } = await import('./showcasePreview.js');
+      return { ...getBundledShowcase(), preview: true };
     }
   }
 
